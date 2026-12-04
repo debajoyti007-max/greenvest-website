@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+
+# Never crawl backend API or edge gateway endpoints
+Disallow: /api/
+Disallow: /connect
+
+Sitemap: https://greenvest.shop/sitemap.xml

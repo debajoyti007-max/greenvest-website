@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: rymon-telegram-bot
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm install
+    startCommand: node scripts/telegram-bot-daemon.mjs
+    envVars:
+      - key: NODE_VERSION
+        value: "22"

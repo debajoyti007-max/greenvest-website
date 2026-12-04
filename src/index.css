@@ -1,0 +1,708 @@
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+html, body, #root {
+  min-height: 100%;
+  width: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
+  background-color: #06080c;
+  color: #f4f6f9;
+}
+
+body {
+  margin: 0;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  color: #f4f6f9;
+  background-color: #06080c;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+a { color: inherit; text-decoration: none; }
+button, input, select, textarea { font: inherit; }
+img { max-width: 100%; display: block; }
+
+/* ── Accessibility: Respect Reduced Motion ──────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   👑 RYMON CORPORATION — CINEMATIC INTRO & ANIMATED LOGO KEYFRAMES
+   ══════════════════════════════════════════════════════════════════════════ */
+@keyframes rymonAuraPulse {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(1.15);
+    opacity: 0.85;
+  }
+}
+
+@keyframes rymonOrbitSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.rymon-animated-logo-wrap:hover .rymon-aura-bloom {
+  opacity: 1 !important;
+  transform: scale(1.25) !important;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   RYMON CONSOLE — PRECISION OBSIDIAN SPATIAL 3D & MOTION ARCHITECTURE
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* 1. Spatial Entry Gateway Stage (Shared Vanishing Point) */
+.sg-gateway-stage {
+  position: relative;
+  z-index: 2;
+  min-height: calc(100vh - 64px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 16px 64px;
+  gap: 18px;
+  perspective: 1200px;
+}
+
+/* Machined Rim Bezel (Clean Hardware Specular Catchlight — Zero Rainbow Glows) */
+.sg-beam-card {
+  position: relative !important;
+  box-shadow: 0 22px 48px -18px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+}
+
+/* Restrained Pointer Specular Surface (Muted Platinum Glint, Zero Saturation Clutter) */
+.sg-spotlight-card {
+  position: relative;
+  --mx: 50%;
+  --my: 50%;
+}
+
+.sg-spotlight-card:not(.sg-3d-card) {
+  overflow: hidden;
+}
+
+.sg-spotlight-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    240px circle at var(--mx) var(--my),
+    rgba(255, 255, 255, 0.05),
+    rgba(148, 163, 184, 0.025) 45%,
+    transparent 74%
+  );
+  opacity: 0;
+  transition: opacity 0.24s ease;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.sg-spotlight-card:hover::before {
+  opacity: 1;
+}
+
+.sg-spotlight-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* Physical Spatial 3D Tilt & Floating Foreground Planes (Desktop Only) */
+.sg-3d-card {
+  transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transform-style: preserve-3d;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 0.2s ease,
+              box-shadow 0.24s ease;
+  will-change: transform;
+}
+
+.sg-3d-lift {
+  transform: translateZ(10px);
+  transform-style: preserve-3d;
+}
+
+.sg-3d-lift-deep {
+  transform: translateZ(16px);
+  transform-style: preserve-3d;
+}
+
+/* 2-Sided 3D Hardware Card Flip (My Apps & Pass Cards) */
+.sg-flip-perspective {
+  perspective: 1400px;
+}
+
+.sg-flip-card {
+  position: relative;
+  transform-style: preserve-3d;
+  transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.sg-flip-card.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.sg-flip-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.sg-flip-front {
+  position: relative;
+  width: 100%;
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  transition: visibility 0s linear 0s, opacity 0.18s ease;
+}
+
+.sg-flip-back {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  transform: rotateY(180deg);
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: visibility 0s linear 0.25s, opacity 0.18s ease;
+}
+
+.sg-flip-card.is-flipped .sg-flip-front {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: visibility 0s linear 0.25s, opacity 0.18s ease;
+}
+
+.sg-flip-card.is-flipped .sg-flip-back {
+  position: relative;
+  width: 100%;
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  transition: visibility 0s linear 0s, opacity 0.18s ease;
+}
+
+/* Subtle Hinged Top Entrance for Modals */
+@keyframes sgModalHingeIn {
+  0% {
+    opacity: 0;
+    transform: perspective(900px) rotateX(6deg) translateY(8px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(900px) rotateX(0deg) translateY(0) scale(1);
+  }
+}
+
+.sg-modal-card {
+  transform-origin: 50% 0%;
+  animation: sgModalHingeIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Equalizer Bars */
+.sg-wave-bar {
+  transform-origin: bottom center;
+  animation: sgWaveBounce 1.3s ease-in-out infinite alternate;
+}
+
+@keyframes sgWaveBounce {
+  0% {
+    transform: scaleY(0.32);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scaleY(0.9);
+    opacity: 0.95;
+  }
+}
+
+/* Executive Obsidian Hero Strip inside Dashboard Overview */
+.sg-hud-hero-card {
+  position: relative;
+  border-radius: 14px;
+  padding: 20px 22px;
+  margin-bottom: 18px;
+  background: linear-gradient(165deg, rgba(16, 21, 32, 0.96) 0%, rgba(10, 13, 20, 0.98) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 18px 40px -14px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Calm Decelerated View Transitions */
+.sg-view-container {
+  animation: sgViewGlideIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes sgViewGlideIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Disciplined Staggered Metric Entrance (No Scale Bounce) */
+.sg-stat-grid {
+  perspective: 1100px;
+}
+
+.sg-stat-grid > div {
+  animation: sgStatCardPop 0.28s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  position: relative;
+  font-variant-numeric: tabular-nums;
+}
+.sg-stat-grid > div:nth-child(1) { animation-delay: 0.02s; }
+.sg-stat-grid > div:nth-child(2) { animation-delay: 0.04s; }
+.sg-stat-grid > div:nth-child(3) { animation-delay: 0.06s; }
+.sg-stat-grid > div:nth-child(4) { animation-delay: 0.08s; }
+.sg-stat-grid > div:nth-child(5) { animation-delay: 0.1s; }
+.sg-stat-grid > div:nth-child(6) { animation-delay: 0.12s; }
+
+@keyframes sgStatCardPop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Crisp Tactile CTA Buttons (Zero Repeating Fake Glint Loops) */
+.sg-cta-glow {
+  position: relative;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, filter 0.18s ease !important;
+}
+
+.sg-cta-glow:hover {
+  transform: translateY(-1px) !important;
+  filter: brightness(1.06);
+}
+
+.sg-cta-glow:active {
+  transform: translateY(0) scale(0.985) !important;
+}
+
+/* Tactile Stat Card Physics */
+.sg-stat-card,
+.sg-stat-grid > div {
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 0.22s ease,
+              border-color 0.2s ease !important;
+}
+
+.sg-stat-card:hover,
+.sg-stat-grid > div:hover {
+  transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-2px) !important;
+  border-color: rgba(255, 255, 255, 0.2) !important;
+  box-shadow: 0 16px 32px -12px rgba(0, 0, 0, 0.68),
+              inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+}
+
+.sg-stat-card:active,
+.sg-stat-grid > div:active {
+  transform: translateY(0) scale(0.985) !important;
+  transition-duration: 0.08s !important;
+}
+
+/* Understated Live Status Beacon */
+.sg-live-beacon {
+  position: relative;
+}
+
+.sg-live-beacon::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background: inherit;
+  opacity: 0.45;
+  animation: sgBeaconRingPulse 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+  pointer-events: none;
+}
+
+@keyframes sgBeaconRingPulse {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .sg-flip-card,
+  .sg-flip-card.is-flipped {
+    transform: none !important;
+  }
+
+  .sg-flip-card:not(.is-flipped) .sg-flip-back,
+  .sg-flip-card.is-flipped .sg-flip-front {
+    display: none !important;
+  }
+
+  .sg-flip-card.is-flipped .sg-flip-back {
+    transform: none !important;
+  }
+
+  .sg-3d-card,
+  .sg-stat-card:hover,
+  .sg-stat-grid > div:hover {
+    transform: none !important;
+  }
+  .sg-3d-lift,
+  .sg-3d-lift-deep {
+    transform: none !important;
+  }
+}
+
+/* 10. Desktop Table vs Mobile Holographic Card Stack */
+.sg-mobile-key-cards {
+  display: none;
+}
+
+.sg-desktop-key-table {
+  display: block;
+}
+
+.sg-kv-grid-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.sg-bonus-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sg-pricing-rate-grid {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr 1fr;
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 768px) {
+  .sg-mobile-key-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .sg-desktop-key-table {
+    display: none !important;
+  }
+
+  .sg-mobile-key-card {
+    background:
+      radial-gradient(circle at 90% 10%, rgba(0, 217, 255, 0.08), transparent 45%),
+      linear-gradient(155deg, rgba(16, 23, 42, 0.96) 0%, rgba(9, 13, 25, 0.98) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    border-radius: 16px;
+    padding: 14px;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    content-visibility: auto;
+    contain-intrinsic-size: auto 210px;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    min-width: 0;
+  }
+
+  .sg-data-table tbody tr {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 64px;
+  }
+
+  .sg-apps-stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+
+  .sg-keys-filter-controls {
+    width: 100% !important;
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+
+  .sg-keys-filter-controls .sg-search-box {
+    grid-column: 1 / -1 !important;
+  }
+
+  .sg-keys-filter-controls select {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+}
+
+/* 11. Mobile Ergonomics, Floating Glass Dock & Clean Contrast */
+@media (max-width: 900px) {
+  .sg-gateway-stage {
+    justify-content: flex-start;
+    padding: 12px 12px 44px;
+    gap: 12px;
+    width: 100%;
+    max-width: 100vw;
+    box-sizing: border-box;
+    overflow-x: hidden;
+  }
+
+  .sg-auth-tab-btn {
+    white-space: nowrap !important;
+    font-size: 11px !important;
+    padding: 8px 6px !important;
+  }
+
+  .sg-hud-hero-card {
+    padding: 16px 14px;
+    border-radius: 16px;
+  }
+
+  .sg-hud-hero-card h3 {
+    font-size: 18px !important;
+    line-height: 1.25 !important;
+  }
+
+  .sg-stat-card,
+  .sg-stat-grid > div,
+  .sg-card-box,
+  .sg-management-card {
+    background-color: rgba(11, 16, 30, 0.95) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+    border-radius: 16px !important;
+  }
+
+  .sg-card-header-wrap {
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+  }
+
+  .sg-hero-cta-row {
+    width: 100% !important;
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+
+  .sg-hero-cta-row > button {
+    width: 100% !important;
+    padding: 11px 10px !important;
+    font-size: 11.5px !important;
+    justify-content: center !important;
+  }
+
+  /* Floating Island Style Mobile Dock */
+  .sg-mobile-bottom-bar {
+    left: 10px !important;
+    right: 10px !important;
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px)) !important;
+    border-radius: 18px !important;
+    padding: 6px 6px !important;
+    background: rgba(10, 15, 28, 0.95) !important;
+    backdrop-filter: blur(8px) !important;
+    -webkit-backdrop-filter: blur(8px) !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
+  }
+
+  .sg-mobile-bottom-bar button,
+  .sg-mobile-bottom-bar a {
+    transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1),
+                background-color 0.2s ease,
+                box-shadow 0.2s ease !important;
+    border-radius: 12px !important;
+  }
+
+  .sg-mobile-bottom-bar button:active,
+  .sg-mobile-bottom-bar a:active {
+    transform: scale(0.88) !important;
+  }
+
+  .sg-mobile-dock-fab {
+    background: linear-gradient(135deg, #8b5cf6 0%, #00d9ff 100%) !important;
+    color: #04060d !important;
+    font-weight: 800 !important;
+    box-shadow: 0 4px 18px rgba(0, 217, 255, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.45) !important;
+  }
+
+  .sg-content-pane {
+    padding: 14px 12px calc(96px + env(safe-area-inset-bottom, 16px)) !important;
+  }
+
+  .sg-content-pane,
+  .sg-view-container,
+  .sg-app-shell {
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  .sg-flip-card,
+  .sg-flip-card.is-flipped {
+    transform: none !important;
+  }
+
+  .sg-flip-card:not(.is-flipped) .sg-flip-back,
+  .sg-flip-card.is-flipped .sg-flip-front {
+    display: none !important;
+  }
+
+  .sg-flip-card.is-flipped .sg-flip-back {
+    transform: none !important;
+  }
+
+  .sg-3d-card,
+  .sg-stat-card:hover,
+  .sg-stat-grid > div:hover {
+    transform: none !important;
+  }
+
+  .sg-3d-lift,
+  .sg-3d-lift-deep {
+    transform: none !important;
+  }
+
+  .sg-spotlight-card::before {
+    animation: none !important;
+    display: none !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .sg-setting-row {
+    gap: 12px !important;
+    align-items: center !important;
+  }
+
+  .sg-setting-row > div:first-child {
+    min-width: 0 !important;
+    flex: 1 1 auto !important;
+  }
+
+  .sg-setting-row:has(> select),
+  .sg-setting-row.sg-setting-select-row {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 10px !important;
+  }
+
+  .sg-setting-row select {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    text-overflow: ellipsis !important;
+  }
+
+  .sg-bonus-presets-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  .sg-invoice-bar {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 8px !important;
+  }
+
+  .sg-invoice-bar > div:last-child {
+    text-align: left !important;
+  }
+
+  .sg-generated-row {
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+  }
+
+  .sg-pricing-rate-grid {
+    grid-template-columns: 0.95fr 1fr 1fr !important;
+    gap: 6px !important;
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
+
+  .sg-card-inner-pad {
+    padding: 14px !important;
+  }
+
+  .sg-app-action-row {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+
+  .sg-app-action-row > button {
+    width: 100% !important;
+    justify-content: center !important;
+    margin-left: 0 !important;
+    min-height: 40px !important;
+  }
+
+  .sg-flex-wrap-mobile {
+    flex-wrap: wrap !important;
+  }
+}
+
+@media (max-width: 370px) {
+  .sg-kv-grid-2col {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+

@@ -1,0 +1,60 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+.env
+.env.*
+!.env.example
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Local agent / inject scratch (never commit)
+scripts/*inject*
+scripts/cdp-payload.json
+scripts/continue-schema.sql
+scripts/deploy*
+.cursor/
+.agents/
+.mcp.json
+skills-lock.json
+schema.json
+supabase/.temp/
+
+# Internal blueprints & docs (strict rule: NEVER commit or push any .md or secrets)
+*.md
+*.MD
+PROJECT_STRUCTURE.md
+PROJECT_BLUEPRINT.md
+*blueprint*.md
+*BLUEPRINT*.md
+
+# Security & Private Keys
+*.pem
+*.key
+*.cert
+*.pfx
+*.p12
+
+# Local build artifacts (CI deploys from dist/ — never commit these)
+/assets/
+/docs/
+
+/download/
