@@ -2120,6 +2120,10 @@ export default function RymonConnect() {
 
   const handleSaveGlobalDefaultPrices = (e: React.FormEvent) => {
     e.preventDefault()
+    if (!isRootOwner) {
+      showToast('🔒 Permission Denied: Only Root Owner (@debajoyti) can edit global or per-app base pricing.')
+      return
+    }
     if (pricingAppTarget) {
       const savedApp = saveAppPriceMap(pricingAppTarget, globalPrices)
       setAppPricesMaps(getAllAppPriceMaps())
@@ -2136,6 +2140,10 @@ export default function RymonConnect() {
   }
 
   const handleResetGlobalDefaultPrices = () => {
+    if (!isRootOwner) {
+      showToast('🔒 Permission Denied: Only Root Owner (@debajoyti) can reset global pricing.')
+      return
+    }
     if (pricingAppTarget) {
       clearAppPriceMap(pricingAppTarget)
       setAppPricesMaps(getAllAppPriceMaps())
@@ -3014,21 +3022,31 @@ export default function RymonConnect() {
       alert('Power restriction: Only Owners (debajoyti & ryzen) can issue Administrator invite codes. Admins can only invite downline Resellers.')
       return
     }
+    const actorFfAllowed = isRootOwner || isUserAllowedForApp(currentUser, 'Free Fire MAX', securityPolicy, registeredApps)
+    const actorWildcardAllowed = isRootOwner || Boolean(currentUser?.permissions?.allow_custom_apps)
+    const effectiveAllowFf = Boolean(refAllowFfMax && actorFfAllowed)
+    const effectiveAllowedCustomApps = refSelectedApps.filter(
+      (appName) => isRootOwner || isUserAllowedForApp(currentUser, appName, securityPolicy, registeredApps)
+    )
     const invitePerms: RymonPermissionsMathShape | null = isOwner
       ? {
           dashboard: true,
-          generate_key: refCanGenerate,
+          generate_key: Boolean(refCanGenerate && currentUserLimits.canGenerateKeys),
           license_keys: true,
           telegram_bot: false,
           account_settings: true,
           app_access_explicit: true,
-          allow_ff_max: refAllowFfMax,
-          allow_custom_apps: refAllowAllCustom,
+          allow_ff_max: effectiveAllowFf,
+          allow_custom_apps: Boolean(refAllowAllCustom && actorWildcardAllowed),
           allowed_apps: [
-            ...(refAllowFfMax ? ['Free Fire MAX'] : []),
-            ...refSelectedApps
+            ...(effectiveAllowFf ? ['Free Fire MAX'] : []),
+            ...effectiveAllowedCustomApps
           ],
-          allow_trial_keys: refTrialMode === 'inherit' ? null : refTrialMode === 'allow'
+          allow_trial_keys: !currentUserLimits.allowTrialKeys
+            ? false
+            : refTrialMode === 'inherit'
+            ? null
+            : refTrialMode === 'allow'
         }
       : null
 
@@ -3137,6 +3155,10 @@ export default function RymonConnect() {
     patch: Partial<SovereignSecurityPolicy>,
     syncAppVersionMirror: boolean = false
   ) => {
+    if (!isRootOwner) {
+      showToast('🔒 Permission Denied: Only Root Owner (@debajoyti) can modify global security policies.')
+      return
+    }
     const hasLatest = 'apk_latest_version' in patch
     const hasMin = 'apk_min_version' in patch
     const cleanLatest = hasLatest ? String(patch.apk_latest_version || '').trim() : ''
@@ -5112,7 +5134,7 @@ export default function RymonConnect() {
                         }}
                       >
                         <span style={styles.navIcon}><IconUsers /></span>
-                        <span>{isOwner ? 'Users (All)' : 'My Resellers'}</span>
+                        <span>{isRootOwner ? 'Users (All)' : isOwner ? 'My Team' : 'My Resellers'}</span>
                       </button>
                       <button
                         onClick={() => handleSelectTab('add-balance')}
@@ -5134,7 +5156,7 @@ export default function RymonConnect() {
                         }}
                       >
                         <span style={styles.navIcon}><IconPricing /></span>
-                        <span>{isOwner ? 'Pricing & Rates' : 'Reseller Pricing'}</span>
+                        <span>{isRootOwner ? 'Pricing & Policies' : isOwner ? 'Downline Pricing' : 'Reseller Pricing'}</span>
                       </button>
 
                       <div style={styles.navCategoryHeader}>SYSTEM</div>
@@ -5821,7 +5843,7 @@ export default function RymonConnect() {
                         <div style={styles.formGroup}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
                             <label style={{ ...styles.formLabel, marginBottom: 0 }}>SELECT TARGET GAME / APP</label>
-                            {isOwner && !isCustomAppMode && !isCanonicalFreeFireApp(genGame) && registeredApps.some((a) => (a?.name || '').toLowerCase() === genGame.toLowerCase()) && (
+                            {isRootOwner && !isCustomAppMode && !isCanonicalFreeFireApp(genGame) && registeredApps.some((a) => (a?.name || '').toLowerCase() === genGame.toLowerCase()) && (
                               <button
                                 type="button"
                                 onClick={async () => {
@@ -7332,7 +7354,7 @@ export default function RymonConnect() {
                   <div className="sg-banner-row" style={styles.bannerRow}>
                     <div>
                       <h2 style={styles.pageTitle}>
-                        {isOwner ? `Users (${usersList.length})` : `My Resellers (${usersList.length})`}
+                        {isRootOwner ? `Users (${usersList.length})` : isOwner ? `My Team (${usersList.length})` : `My Resellers (${usersList.length})`}
                       </h2>
                     </div>
                     <div className="sg-search-box" style={styles.searchBox}>
@@ -7697,8 +7719,10 @@ export default function RymonConnect() {
                         style={styles.selectInput}
                       >
                         <option value="__ALL__">
-                          {isOwner
+                          {isRootOwner
                             ? '🌐 ALL USERS (Entire Platform)'
+                            : isOwner
+                            ? '🌐 ALL IN MY TEAM (Me + My Downline)'
                             : isAdmin
                             ? '🌐 ALL IN MY ADMIN TEAM (Me + My Resellers)'
                             : `👤 My Keys (@${currentUser?.username})`}
@@ -7723,8 +7747,8 @@ export default function RymonConnect() {
                       >
                         <option value="expired">🔴 Expired Keys Only ({stats.expired} in scope)</option>
                         <option value="unused">🟡 Unused / Waiting Keys Only ({stats.unused} in scope)</option>
-                        {isOwner && (
-                          <option value="all">💥 ALL Keys Including Active ({stats.total} in scope — Owner Only)</option>
+                        {isRootOwner && (
+                          <option value="all">💥 ALL Keys Including Active ({stats.total} in scope — Root Owner Only)</option>
                         )}
                       </select>
                     </div>
@@ -7889,15 +7913,15 @@ export default function RymonConnect() {
                 <div className="sg-banner-row" style={styles.bannerRow}>
                   <div>
                     <h2 style={styles.pageTitle}>
-                      {isOwner ? 'Pricing & Policies' : 'Reseller Pricing'}
+                      {isRootOwner ? 'Pricing & Policies' : isOwner ? 'Downline Pricing' : 'Reseller Pricing'}
                     </h2>
                   </div>
-                  <span style={styles.cyanMiniBadge}>{isOwner ? 'PRICING' : 'RESELLER'}</span>
+                  <span style={styles.cyanMiniBadge}>{isRootOwner ? 'PRICING' : isOwner ? 'OWNER' : 'RESELLER'}</span>
                 </div>
 
-                {/* Pricing Grid: Global Default (Owner) / Wholesale Rates (Admin) vs Target Individual */}
+                {/* Pricing Grid: Global Default (Root Owner) / Wholesale Rates (Partner Owner/Admin) vs Target Individual */}
                 <div className="sg-dual-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(310px, 100%), 1fr))', gap: '20px', marginBottom: '24px' }}>
-                  {isOwner ? (
+                  {isRootOwner ? (
                     /* Card 1 (Owner): Global Default OR Per-App Key Prices */
                     <div className="sg-card-box" style={styles.cardBox}>
                       <div className="sg-card-header-wrap" style={styles.cardHeader}>
@@ -7991,8 +8015,8 @@ export default function RymonConnect() {
                     /* Card 1 (Admin/Reseller): Wholesale rates per permitted app + 40% Customer Suggested Price */
                     <div className="sg-card-box" style={styles.cardBox}>
                       <div className="sg-card-header-wrap" style={styles.cardHeader}>
-                        <h4>{isAdmin ? '🛡️ Your Admin Wholesale Key Rates' : '💼 Your Reseller Key Rates'}</h4>
-                        <span style={styles.cyanMiniBadge}>YOUR BASE COST</span>
+                        <h4>{isOwner ? '👑 Platform Base Key Rates' : isAdmin ? '🛡️ Your Admin Wholesale Key Rates' : '💼 Your Reseller Key Rates'}</h4>
+                        <span style={styles.cyanMiniBadge}>{isOwner ? 'REFERENCE RATES' : 'YOUR BASE COST'}</span>
                       </div>
 
                       {permittedGenApps.length > 0 && (
@@ -8185,11 +8209,11 @@ export default function RymonConnect() {
                             .filter(([rawKey]) => {
                               const baseUname = rawKey.split('::')[0]
                               return (
-                                isOwner ||
+                                isRootOwner ||
                                 usersList.some(
                                   (u) =>
                                     (u.username || '').toLowerCase() === (baseUname || '').toLowerCase() &&
-                                    u.role === 'reseller' &&
+                                    (isOwner ? u.role !== 'owner' : u.role === 'reseller') &&
                                     (u.username || '').toLowerCase() !== (currentUser?.username || '').toLowerCase()
                                 )
                               )
@@ -8228,7 +8252,7 @@ export default function RymonConnect() {
                 )}
               </div>
 
-                {isOwner && (
+                {isRootOwner && (
                   <>
                     <div className="sg-card-box" style={styles.cardBox}>
                       <div className="sg-card-header-wrap" style={styles.cardHeader}>
@@ -8989,55 +9013,62 @@ export default function RymonConnect() {
                             🛡️ Initial App &amp; Feature Access Upon Signup
                           </div>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                            <label
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '6px',
-                                padding: '6px 10px',
-                                borderRadius: '8px',
-                                fontSize: '11.5px',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                                background: refAllowFfMax ? 'rgba(249, 115, 22, 0.16)' : 'rgba(255,255,255,0.04)',
-                                border: refAllowFfMax ? '1px solid rgba(249, 115, 22, 0.45)' : '1px solid rgba(255,255,255,0.08)',
-                                color: refAllowFfMax ? '#fb923c' : '#94a3b8'
-                              }}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={refAllowFfMax}
-                                onChange={(e) => setRefAllowFfMax(e.target.checked)}
-                                style={{ accentColor: '#fb923c' }}
-                              />
-                              🔥 Free Fire MAX
-                            </label>
-                            <label
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '6px',
-                                padding: '6px 10px',
-                                borderRadius: '8px',
-                                fontSize: '11.5px',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                                background: refAllowAllCustom ? 'rgba(5, 223, 114, 0.16)' : 'rgba(255,255,255,0.04)',
-                                border: refAllowAllCustom ? '1px solid rgba(5, 223, 114, 0.45)' : '1px solid rgba(255,255,255,0.08)',
-                                color: refAllowAllCustom ? '#05df72' : '#94a3b8'
-                              }}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={refAllowAllCustom}
-                                onChange={(e) => setRefAllowAllCustom(e.target.checked)}
-                                style={{ accentColor: '#05df72' }}
-                              />
-                              ✨ All Custom Apps
-                            </label>
-                            {!refAllowAllCustom &&
+                            {(isRootOwner || isUserAllowedForApp(currentUser, 'Free Fire MAX', securityPolicy, registeredApps)) && (
+                              <label
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  padding: '6px 10px',
+                                  borderRadius: '8px',
+                                  fontSize: '11.5px',
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                  background: refAllowFfMax ? 'rgba(249, 115, 22, 0.16)' : 'rgba(255,255,255,0.04)',
+                                  border: refAllowFfMax ? '1px solid rgba(249, 115, 22, 0.45)' : '1px solid rgba(255,255,255,0.08)',
+                                  color: refAllowFfMax ? '#fb923c' : '#94a3b8'
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={refAllowFfMax}
+                                  onChange={(e) => setRefAllowFfMax(e.target.checked)}
+                                  style={{ accentColor: '#fb923c' }}
+                                />
+                                🔥 Free Fire MAX
+                              </label>
+                            )}
+                            {(isRootOwner || Boolean(currentUser?.permissions?.allow_custom_apps)) && (
+                              <label
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  padding: '6px 10px',
+                                  borderRadius: '8px',
+                                  fontSize: '11.5px',
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                  background: refAllowAllCustom ? 'rgba(5, 223, 114, 0.16)' : 'rgba(255,255,255,0.04)',
+                                  border: refAllowAllCustom ? '1px solid rgba(5, 223, 114, 0.45)' : '1px solid rgba(255,255,255,0.08)',
+                                  color: refAllowAllCustom ? '#05df72' : '#94a3b8'
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={refAllowAllCustom}
+                                  onChange={(e) => setRefAllowAllCustom(e.target.checked)}
+                                  style={{ accentColor: '#05df72' }}
+                                />
+                                ✨ All Custom Apps
+                              </label>
+                            )}
+                            {!(refAllowAllCustom && (isRootOwner || Boolean(currentUser?.permissions?.allow_custom_apps))) &&
                               registeredApps
-                                .filter((a) => a && a.name && !isCanonicalFreeFireApp(a.name) && !isCanonicalFreeFireApp(a.id))
+                                .filter((a) => {
+                                  if (!a || !a.name || isCanonicalFreeFireApp(a.name) || isCanonicalFreeFireApp(a.id)) return false
+                                  return isRootOwner || isUserAllowedForApp(currentUser, a.name, securityPolicy, registeredApps)
+                                })
                                 .map((app) => {
                                   const checked = refSelectedApps.some((s) => s.toLowerCase() === app.name.toLowerCase())
                                   return (

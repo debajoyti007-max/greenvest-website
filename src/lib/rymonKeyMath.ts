@@ -501,7 +501,7 @@ export function isUserAllowedForApp(
   if (!user) return false
   const cleanUser = String(user.username || '').trim().toLowerCase()
   const role = String(user.role || '').trim().toLowerCase()
-  if (cleanUser === 'debajoyti' || cleanUser === 'ryzen' || role === 'owner') return true
+  if (cleanUser === 'debajoyti') return true
 
   const perms = user.permissions || {}
   const allowedList = Array.isArray(perms.allowed_apps) ? perms.allowed_apps : []
@@ -646,23 +646,30 @@ export function resolveUserLimits(
 } {
   const cleanUser = String(user?.username || '').trim().toLowerCase()
   const role = String(user?.role || '').trim().toLowerCase()
-  if (cleanUser === 'debajoyti' || cleanUser === 'ryzen' || role === 'owner') {
+  if (cleanUser === 'debajoyti') {
     return { canGenerateKeys: true, allowTrialKeys: true, maxDevices: 300, maxBulk: 50 }
   }
 
+  const isOwnerRole = role === 'owner' || cleanUser === 'ryzen'
   const perms = user?.permissions || {}
   const canGenerateKeys = perms.generate_key !== false
 
   let allowTrialKeys = false
   if (typeof perms.allow_trial_keys === 'boolean') {
     allowTrialKeys = perms.allow_trial_keys
+  } else if (isOwnerRole) {
+    allowTrialKeys = true
   } else if (role === 'admin') {
     allowTrialKeys = policy?.allow_admin_trial_keys !== false
   } else if (role === 'reseller') {
     allowTrialKeys = Boolean(policy?.allow_reseller_trial_keys)
   }
 
-  let maxDevices = role === 'admin' ? (policy?.admin_single_device_only ? 1 : 300) : Math.max(1, Number(policy?.reseller_max_devices_limit ?? 1))
+  let maxDevices = isOwnerRole
+    ? 300
+    : role === 'admin'
+    ? (policy?.admin_single_device_only ? 1 : 300)
+    : Math.max(1, Number(policy?.reseller_max_devices_limit ?? 1))
   const devOverride = Number(perms.max_devices_override)
   if (Number.isFinite(devOverride) && devOverride >= 1) {
     maxDevices = Math.min(300, Math.floor(devOverride))
@@ -672,7 +679,11 @@ export function resolveUserLimits(
     maxDevices = 2
   }
 
-  let maxBulk = role === 'reseller' ? Math.max(1, Math.min(50, Number(policy?.reseller_max_bulk_limit ?? 10))) : 50
+  let maxBulk = isOwnerRole
+    ? 50
+    : role === 'reseller'
+    ? Math.max(1, Math.min(50, Number(policy?.reseller_max_bulk_limit ?? 10)))
+    : 50
   const bulkOverride = Number(perms.max_bulk_override)
   if (Number.isFinite(bulkOverride) && bulkOverride >= 1) {
     maxBulk = Math.max(1, Math.min(50, Math.floor(bulkOverride)))

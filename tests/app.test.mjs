@@ -1044,6 +1044,88 @@ describe('Granular Per-App Access, Capability Limits & App Pricing', () => {
     })
     assert.equal(toolXCustomUser['1 Day'], 80)
   })
+
+  test('Only Root Owner (debajoyti) bypasses app permissions; partner owner (ryzen) obeys debajoyti grants & overrides', () => {
+    const policy = {
+      allow_admin_custom_apps: true,
+      allow_reseller_custom_apps: false,
+      allow_admin_trial_keys: true,
+      allow_reseller_trial_keys: false,
+      reseller_max_devices_limit: 1,
+      reseller_max_bulk_limit: 10
+    }
+
+    const rootUser = {
+      username: 'debajoyti',
+      role: 'owner',
+      permissions: { generate_key: false, allow_ff_max: false, allow_custom_apps: false }
+    }
+    assert.equal(isUserAllowedForApp(rootUser, 'Free Fire MAX', policy, sampleApps), true)
+    assert.equal(isUserAllowedForApp(rootUser, 'Tool X', policy, sampleApps), true)
+    assert.equal(isUserAllowedForApp(rootUser, 'Offline Mod', policy, sampleApps), true)
+    assert.deepEqual(resolveUserLimits(rootUser, policy), {
+      canGenerateKeys: true,
+      allowTrialKeys: true,
+      maxDevices: 300,
+      maxBulk: 50
+    })
+
+    // Default partner owner (ryzen): FF MAX only until debajoyti grants custom/new apps; ₹0 cost still applies
+    const ryzenDefault = {
+      username: 'RYZEN',
+      role: 'owner',
+      permissions: { dashboard: true, generate_key: true, license_keys: true, allow_custom_apps: false }
+    }
+    assert.equal(isUserAllowedForApp(ryzenDefault, 'Free Fire MAX', policy, sampleApps), true)
+    assert.equal(isUserAllowedForApp(ryzenDefault, 'Tool X', policy, sampleApps), false)
+    assert.deepEqual(
+      getPermittedAppsForUser(ryzenDefault, sampleApps, policy).map((a) => a.name),
+      ['Free Fire MAX']
+    )
+    assert.equal(formatUserAppAccessBadge(ryzenDefault, sampleApps, policy).label, '🔥 FF MAX Only')
+    assert.deepEqual(resolveUserLimits(ryzenDefault, policy), {
+      canGenerateKeys: true,
+      allowTrialKeys: true,
+      maxDevices: 300,
+      maxBulk: 50
+    })
+    assert.equal(computeExtensionCost({ days: 7, username: 'ryzen', role: 'owner', devicesMax: 5 }), 0)
+
+    // Root-scoped partner owner: granted Tool X, paused minting, custom device & batch caps
+    const ryzenScoped = {
+      username: 'ryzen',
+      role: 'owner',
+      permissions: {
+        app_access_explicit: true,
+        allow_ff_max: true,
+        allow_custom_apps: false,
+        allowed_apps: ['Free Fire MAX', 'Tool X'],
+        generate_key: false,
+        allow_trial_keys: false,
+        max_devices_override: 5,
+        max_bulk_override: 10
+      }
+    }
+    assert.equal(isUserAllowedForApp(ryzenScoped, 'Free Fire MAX', policy, sampleApps), true)
+    assert.equal(isUserAllowedForApp(ryzenScoped, 'Tool X', policy, sampleApps), true)
+    assert.equal(isUserAllowedForApp(ryzenScoped, 'Free Fire Custom', policy, sampleApps), false)
+    assert.equal(isUserAllowedForApp(ryzenScoped, 'Offline Mod', policy, sampleApps), false)
+    assert.deepEqual(resolveUserLimits(ryzenScoped, policy), {
+      canGenerateKeys: false,
+      allowTrialKeys: false,
+      maxDevices: 5,
+      maxBulk: 10
+    })
+
+    // Fully revoked partner owner
+    const ryzenRevoked = {
+      username: 'ryzen',
+      role: 'owner',
+      permissions: { app_access_explicit: true, allow_ff_max: false, allow_custom_apps: false, allowed_apps: [] }
+    }
+    assert.deepEqual(getPermittedAppsForUser(ryzenRevoked, sampleApps, policy), [])
+    assert.equal(formatUserAppAccessBadge(ryzenRevoked, sampleApps, policy).label, '🚫 No Apps')
+  })
 })
 
 

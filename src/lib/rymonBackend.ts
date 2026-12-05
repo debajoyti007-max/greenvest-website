@@ -1192,9 +1192,16 @@ export async function fetchAllAccounts(
             }
             return { rows, remoteOk: true }
           }
-          // rpc_rymon_get_accounts already enforces recursive downline isolation in SQL
+          // rpc_rymon_get_accounts enforces recursive downline isolation for non-root owners and admins
           if (user?.role === 'owner') {
-            return { rows: rows.filter((u) => (u.username || '').toLowerCase() !== 'debajoyti'), remoteOk: true }
+            const allowedDownlines = getDownlineUsernamesSync(user.username || '', rows, true)
+            return {
+              rows: rows.filter((u) => {
+                const uName = String(u.username || '').toLowerCase()
+                return uName !== 'debajoyti' && allowedDownlines.has(uName)
+              }),
+              remoteOk: true
+            }
           }
           if (user?.role === 'admin') {
             return {
@@ -1458,6 +1465,9 @@ export function getGlobalPriceMap(): Record<string, number> {
 }
 
 export function saveGlobalPriceMap(prices: Record<string, number>): Record<string, number> {
+  if (!isCurrentSessionRootOwner()) {
+    return getGlobalPriceMap()
+  }
   invalidatePricingCache()
   const clean: Record<string, number> = { ...DEFAULT_KEY_PRICES }
   for (const k of Object.keys(DEFAULT_KEY_PRICES)) {
@@ -1497,6 +1507,9 @@ export function saveAppPriceMap(
   appName: string,
   prices: Record<string, number>
 ): Record<string, number> {
+  if (!isCurrentSessionRootOwner()) {
+    return getAppPriceMap(appName) || getGlobalPriceMap()
+  }
   invalidatePricingCache()
   const cleanKey = isCanonicalFreeFireApp(appName) ? 'free fire max' : appName.trim().toLowerCase()
   const all = getAllAppPriceMaps()
@@ -1535,6 +1548,7 @@ export function saveAppPriceMap(
 }
 
 export function clearAppPriceMap(appName: string): void {
+  if (!isCurrentSessionRootOwner()) return
   invalidatePricingCache()
   if (!appName) return
   const cleanKey = isCanonicalFreeFireApp(appName) ? 'free fire max' : appName.trim().toLowerCase()
@@ -2218,22 +2232,22 @@ export async function saveSovereignSecurityPolicy(
       authError: true
     }
   }
-  if (!supabase && (!preCheck.localUser || !isCurrentSessionOwnerRole())) {
+  if (!supabase && (!preCheck.localUser || !isCurrentSessionRootOwner())) {
     return {
       success: false,
       policy: fallbackPrev,
-      error: 'Active local owner session required.',
+      error: 'Active Root Owner (@debajoyti) session required.',
       authError: true
     }
   }
 
   try {
     return await withConfigRegistryLock(preCheck.scopeId, async (session) => {
-      if (!supabase && !isCurrentSessionOwnerRole()) {
+      if (!supabase && !isCurrentSessionRootOwner()) {
         return {
           success: false,
           policy: fallbackPrev,
-          error: 'Active local owner session required.',
+          error: 'Active Root Owner (@debajoyti) session required.',
           authError: true
         }
       }
@@ -2568,6 +2582,9 @@ export async function updateUserPermissionsBackend(
 ): Promise<{ success: boolean; message?: string }> {
   const cleanTarget = targetUsername.trim()
   const cleanActor = (actorUsername || 'debajoyti').trim()
+  if (cleanActor.toLowerCase() !== 'debajoyti') {
+    return { success: false, message: 'Permission Denied: Only Root Founder (@debajoyti) can modify account permissions.' }
+  }
 
   if (supabase) {
     try {
@@ -4209,19 +4226,18 @@ export async function fetchReferralCodes(
               )
             }))
             const isRootUser = !user || String(user.username || '').toLowerCase() === 'debajoyti'
-            const isOwnerUser = user?.role === 'owner'
-            if (isRootUser || isOwnerUser) {
+            if (isRootUser) {
               if (canCommit()) {
                 saveStoredReferrals(enriched, false)
               }
               return { rows: enriched, remoteOk: true }
             }
-            // Downline check for Admins — preserve hierarchy lookup status so partial failures aren't cached
+            // Downline check for non-root Owners & Admins — preserve hierarchy lookup status
             const downlineRes = await getDownlineUsernamesWithStatus(user?.username || '', true, force)
             return {
               rows: enriched.filter((r) => {
                 const creator = String(r.created_by || '').toLowerCase()
-                return downlineRes.set.has(creator)
+                return creator !== 'debajoyti' && downlineRes.set.has(creator)
               }),
               remoteOk: downlineRes.ok
             }
@@ -4234,15 +4250,14 @@ export async function fetchReferralCodes(
         subscription_days: resolveReferralSubscriptionDays(r.code, r.subscription_days, remoteSubMap)
       }))
       const isRootUser = !user || String(user.username || '').toLowerCase() === 'debajoyti'
-      const isOwnerUser = user?.role === 'owner'
-      if (isRootUser || isOwnerUser) {
+      if (isRootUser) {
         return { rows: stored, remoteOk: false }
       }
       const allowedDownlines = getDownlineUsernamesSync(user?.username || '', getStoredAccounts(), true)
       return {
         rows: stored.filter((r) => {
           const creator = String(r.created_by || '').toLowerCase()
-          return allowedDownlines.has(creator)
+          return creator !== 'debajoyti' && allowedDownlines.has(creator)
         }),
         remoteOk: false
       }
@@ -4360,6 +4375,64 @@ export async function createReferralCode(
     return { success: false, message: 'Referral code already exists' }
   }
 
+  let effectiveDefaultPerms = defaultPermissions || null
+  if (!isRootOwner) {
+    const accountsList = getStoredAccounts()
+    const actorAcc = accountsList.find((a) => (a.username || '').toLowerCase() === cleanOwner.toLowerCase())
+    const actorPolicy = getSovereignSecurityPolicy()
+    const actorApps = getLocalRegisteredApps()
+    const actorLimits = resolveUserLimits(actorAcc, actorPolicy)
+    const actorFfAllowed = isUserAllowedForApp(actorAcc, 'Free Fire MAX', actorPolicy, actorApps)
+    const actorWildcard = Boolean(actorAcc?.permissions?.allow_custom_apps)
+    if (isOwnerUser) {
+      const req = defaultPermissions || {}
+      const reqFf = (req.allow_ff_max ?? actorFfAllowed) && actorFfAllowed
+      const reqApps = Array.isArray(req.allowed_apps)
+        ? req.allowed_apps.filter((appName) => {
+            if (!appName || isCanonicalFreeFireApp(appName)) return false
+            return isUserAllowedForApp(actorAcc, appName, actorPolicy, actorApps)
+          })
+        : []
+      effectiveDefaultPerms = {
+        dashboard: true,
+        generate_key: (req.generate_key ?? true) && actorLimits.canGenerateKeys,
+        license_keys: true,
+        telegram_bot: false,
+        account_settings: true,
+        app_access_explicit: true,
+        allow_ff_max: reqFf,
+        allow_custom_apps: Boolean(req.allow_custom_apps) && actorWildcard,
+        allowed_apps: [...(reqFf ? ['Free Fire MAX'] : []), ...reqApps],
+        allow_trial_keys: actorLimits.allowTrialKeys ? (req.allow_trial_keys ?? null) : false,
+        allow_multi_device: actorLimits.maxDevices <= 1 ? false : (req.allow_multi_device ?? null),
+        max_devices_override:
+          typeof req.max_devices_override === 'number'
+            ? Math.max(1, Math.min(actorLimits.maxDevices, req.max_devices_override))
+            : actorLimits.maxDevices < 300
+            ? actorLimits.maxDevices
+            : null,
+        max_bulk_override:
+          typeof req.max_bulk_override === 'number'
+            ? Math.max(1, Math.min(actorLimits.maxBulk, req.max_bulk_override))
+            : actorLimits.maxBulk < 50
+            ? actorLimits.maxBulk
+            : null
+      }
+    } else {
+      effectiveDefaultPerms = {
+        dashboard: true,
+        generate_key: true,
+        license_keys: true,
+        telegram_bot: false,
+        account_settings: true,
+        allow_custom_apps: false,
+        allow_ff_max: actorFfAllowed,
+        allowed_apps: actorFfAllowed ? ['Free Fire MAX'] : [],
+        app_access_explicit: true
+      }
+    }
+  }
+
   if (!isOwnerUser && totalFundingRequired > 0) {
     const accounts = getStoredAccounts()
     const adminAcc = accounts.find((a) => (a.username || '').toLowerCase() === cleanOwner.toLowerCase())
@@ -4380,7 +4453,7 @@ export async function createReferralCode(
     target_role: targetRole,
     initial_balance: safeBalance,
     subscription_days: safeSubDays,
-    default_permissions: defaultPermissions || null,
+    default_permissions: effectiveDefaultPerms,
     created_by: cleanOwner,
     max_uses: safeMaxUses,
     times_used: 0,
@@ -4682,7 +4755,7 @@ const REGISTERED_APPS_CONFIG_KEY = 'registered_apps'
 const REGISTERED_APPS_LOCAL_STORAGE = 'rymon_registered_apps_cache'
 const REGISTERED_APPS_PUBLIC_META_STORAGE = 'rymon_registered_apps_public_meta_cache'
 
-function getRegisteredAppsCacheKey(ownerVerified: boolean = isCurrentSessionOwnerRole()): string {
+function getRegisteredAppsCacheKey(ownerVerified: boolean = isCurrentSessionRootOwner()): string {
   return `registered_apps:${getSessionScopeKey()}:${ownerVerified ? 'owner' : 'public'}`
 }
 
@@ -4692,22 +4765,21 @@ function sanitizeAppsAsPublic(apps: RegisteredApp[]): RegisteredApp[] {
   return combined.map((a) => ({ ...a, secret: '' }))
 }
 
-function isCurrentSessionOwnerRole(): boolean {
+function isCurrentSessionRootOwner(): boolean {
   try {
     const raw = localStorage.getItem('rymon_session_user')
     if (!raw) return false
     const parsed = JSON.parse(raw)
     const uname = String(parsed?.username || '').trim().toLowerCase()
-    const role = String(parsed?.role || '').trim().toLowerCase()
     const hasToken = !supabase || Boolean(String(parsed?.session_token || '').trim())
-    return hasToken && (role === 'owner' || uname === 'debajoyti')
+    return hasToken && uname === 'debajoyti'
   } catch {
     return false
   }
 }
 
 export function getLocalRegisteredApps(): RegisteredApp[] {
-  if (isCurrentSessionOwnerRole()) {
+  if (isCurrentSessionRootOwner()) {
     try {
       const raw = localStorage.getItem(REGISTERED_APPS_LOCAL_STORAGE)
       if (raw) {
@@ -4839,8 +4911,8 @@ async function fetchRegisteredAppsForCurrentMode(
     throw new Error('Active session expired or changed. Please retry.')
   }
   if (!supabase) {
-    if (!expectedSession.localUser || !isCurrentSessionOwnerRole()) {
-      throw new Error('Active local owner session required to edit application registry.')
+    if (!expectedSession.localUser || !isCurrentSessionRootOwner()) {
+      throw new Error('Active Root Owner (@debajoyti) session required to edit application registry.')
     }
     return getLocalRegisteredApps()
   }
@@ -4854,7 +4926,7 @@ async function fetchRegisteredAppsForCurrentMode(
     throw new Error('Unable to load latest application registry from cloud. Please retry.')
   }
   const remoteApps = data as RegisteredApp[]
-  // Explicitly confirm Owner authority via rpc_rymon_get_account whenever any returned row
+  // Explicitly confirm Root Owner authority via rpc_rymon_get_account whenever any returned row
   // lacks a nonblank `secret` (which could mean a public fallback OR legacy blank-secret owner rows).
   if (remoteApps.some((a) => !String(a?.secret || '').trim())) {
     const expectedUsername = expectedSession.localUser ? expectedSession.localUser.split(':')[0] || '' : ''
@@ -4862,13 +4934,12 @@ async function fetchRegisteredAppsForCurrentMode(
       p_username: expectedUsername,
       p_session_token: expectedSession.token
     })
-    const isOwnerActor =
+    const isRootActor =
       !acctErr &&
       Boolean(acctData?.found) &&
-      (String(acctData?.role || '').toLowerCase() === 'owner' ||
-        String(acctData?.username || '').toLowerCase() === 'debajoyti')
-    if (!isOwnerActor) {
-      throw new Error('Owner credentials required to modify application registry. Please sign in again.')
+      String(acctData?.username || '').toLowerCase() === 'debajoyti'
+    if (!isRootActor) {
+      throw new Error('Root Owner (@debajoyti) credentials required to modify application registry. Please sign in again.')
     }
   }
   if (remoteApps.length === 0) {
@@ -4896,8 +4967,8 @@ async function withConfigRegistryLock<T>(
   if (supabase && !initiating.token) {
     throw new Error('Authentication required for cloud registry updates.')
   }
-  if (!supabase && (!initiating.localUser || !isCurrentSessionOwnerRole())) {
-    throw new Error('Active local owner session required.')
+  if (!supabase && (!initiating.localUser || !isCurrentSessionRootOwner())) {
+    throw new Error('Active Root Owner (@debajoyti) session required.')
   }
 
   let release!: () => void
@@ -4932,7 +5003,7 @@ async function withRegisteredAppsMutationLock<T>(
 }
 
 export async function fetchRegisteredApps(force: boolean = false): Promise<RegisteredApp[]> {
-  const ownerVerified = isCurrentSessionOwnerRole()
+  const ownerVerified = isCurrentSessionRootOwner()
   const cacheKey = getRegisteredAppsCacheKey(ownerVerified)
   return coalesceBackendRead<RegisteredApp[]>(
     cacheKey,
@@ -5048,7 +5119,7 @@ async function saveRegisteredApps(
     }
   }
   invalidateBackendCache(['registered_apps:'])
-  if (isCurrentSessionOwnerRole()) {
+  if (isCurrentSessionRootOwner()) {
     backendReadCache.set(getRegisteredAppsCacheKey(true), { value: apps, expiresAt: Date.now() + 60000 })
   }
   backendReadCache.set(getRegisteredAppsCacheKey(false), { value: sanitizedPublic, expiresAt: Date.now() + 60000 })
