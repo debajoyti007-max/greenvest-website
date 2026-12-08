@@ -8,4 +8,4 @@ services:
     startCommand: node scripts/telegram-bot-daemon.mjs
     envVars:
       - key: NODE_VERSION
-        value: "22"
+        value: "24"
