@@ -105,6 +105,7 @@ import {
 } from '../lib/rymonBackend'
 import RymonAnimatedLogo from '../components/RymonAnimatedLogo'
 import CyberCoreCanvas from '../components/CyberCoreCanvas'
+import ThemePopupSwitcher from '../components/ThemePopupSwitcher'
 import {
   AnimatedCounter,
   AudioWaveformBars,
@@ -556,7 +557,11 @@ const ExpiryCountdownValue = memo(({
     return () => clearInterval(interval)
   }, [expiryDate, isPaused])
 
-  return <>{formatExpiryRemaining(expiryDate, isWaiting, isPaused, pausedAt)}</>
+  return (
+    <span className="sg-mono-num">
+      {formatExpiryRemaining(expiryDate, isWaiting, isPaused, pausedAt)}
+    </span>
+  )
 })
 
 export default function RymonConnect() {
@@ -4076,8 +4081,9 @@ export default function RymonConnect() {
       <div
         style={{
           ...styles.ambientGrid,
-          backgroundColor: isAuthenticated ? 'rgba(6, 8, 12, 0.48)' : 'transparent',
-          transition: 'background-color 0.5s ease'
+          backgroundColor: isAuthenticated ? 'rgba(5, 3, 11, 0.56)' : 'transparent',
+          opacity: isAuthenticated ? 0.85 : 0.25,
+          transition: 'background-color 0.5s ease, opacity 0.5s ease'
         }}
       />
 
@@ -4145,7 +4151,7 @@ export default function RymonConnect() {
                 onClick={() => (isOwner || isAdmin) && handleSelectTab('add-balance')}
                 title={isOwner || isAdmin ? 'Manage balances' : 'Wallet balance'}
               >
-                <span style={{ display: 'inline-flex', alignItems: 'center', color: '#a78bfa' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', color: 'var(--accent-core)' }}>
                   <IconWallet />
                 </span>
                 <span style={styles.balanceAmount}>
@@ -4159,8 +4165,8 @@ export default function RymonConnect() {
                   title="Add funds to your wallet via UPI / Razorpay"
                   style={{
                     display: 'inline-flex', alignItems: 'center', gap: '4px',
-                    padding: '4px 10px', borderRadius: '8px', border: '1px solid rgba(0,217,255,0.4)',
-                    background: 'rgba(0,217,255,0.08)', color: '#00d9ff',
+                    padding: '4px 10px', borderRadius: '8px', border: '1px solid var(--accent-rim)',
+                    background: 'var(--accent-soft)', color: 'var(--accent-bright)',
                     fontSize: '11px', fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap'
                   }}
                 >
@@ -4183,7 +4189,7 @@ export default function RymonConnect() {
               {isLiveConnected ? 'LIVE' : 'STANDBY'}
             </span>
             <AudioWaveformBars
-              color={isLiveConnected ? '#00f5ff' : '#64748b'}
+              color={isLiveConnected ? 'var(--accent-core)' : '#64748b'}
               bars={4}
               height={12}
             />
@@ -4191,6 +4197,8 @@ export default function RymonConnect() {
               {ping === null ? '--ms' : ping > 1200 ? 'CONNECTING' : `${ping}ms`}
             </span>
           </div>
+
+          <ThemePopupSwitcher />
 
           {/* User Profile Pill */}
           {isAuthenticated ? (
@@ -4488,7 +4496,7 @@ export default function RymonConnect() {
                         }}
                       >
                         <span>🔒 5-Minute Security Lockout Active</span>
-                        <span style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '14px', color: '#ef4444' }}>
+                        <span style={{ fontFamily: 'var(--mono-font)', fontVariantNumeric: 'tabular-nums', fontWeight: 800, fontSize: '14px', color: '#ef4444' }}>
                           {formatLockCountdown(staffLockSeconds)}
                         </span>
                       </div>
@@ -4512,9 +4520,9 @@ export default function RymonConnect() {
                           textTransform: 'uppercase',
                           padding: '2px 7px',
                           borderRadius: '5px',
-                          background: 'rgba(251, 191, 36, 0.15)',
-                          color: '#fbbf24',
-                          border: '1px solid rgba(251, 191, 36, 0.35)'
+                          background: 'var(--accent-soft)',
+                          color: 'var(--accent-bright)',
+                          border: '1px solid var(--accent-rim)'
                         }}
                       >
                         Invite Only
@@ -4574,9 +4582,9 @@ export default function RymonConnect() {
                     </div>
 
                     <div style={styles.formGroup}>
-                      <label style={{ ...styles.formLabel, display: 'flex', justifyContent: 'space-between', color: '#fbbf24' }}>
+                      <label style={{ ...styles.formLabel, display: 'flex', justifyContent: 'space-between', color: 'var(--accent-bright)' }}>
                         <span>INVITE CODE</span>
-                        <span style={{ fontSize: '10px', color: '#f59e0b', fontWeight: 800 }}>REQUIRED</span>
+                        <span style={{ fontSize: '10px', color: 'var(--accent-core)', fontWeight: 800 }}>REQUIRED</span>
                       </label>
                       <input
                         type="text"
@@ -4586,10 +4594,11 @@ export default function RymonConnect() {
                         style={{
                           ...styles.keyInput,
                           textTransform: 'uppercase',
-                          fontFamily: 'monospace',
+                          fontFamily: 'var(--mono-font)',
+                          fontVariantNumeric: 'tabular-nums',
                           letterSpacing: '1px',
-                          borderColor: regInviteCode ? 'rgba(251, 191, 36, 0.6)' : 'rgba(255, 255, 255, 0.15)',
-                          background: regInviteCode ? 'rgba(251, 191, 36, 0.05)' : undefined
+                          borderColor: regInviteCode ? 'var(--accent-rim)' : 'rgba(255, 255, 255, 0.15)',
+                          background: regInviteCode ? 'var(--accent-soft)' : undefined
                         }}
                         required
                       />
@@ -4672,7 +4681,7 @@ export default function RymonConnect() {
                     }}
                   >
                     <span>🔒 5-Minute KeyAuth Lockout Active</span>
-                    <span style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '14px', color: '#ef4444' }}>
+                    <span style={{ fontFamily: 'var(--mono-font)', fontVariantNumeric: 'tabular-nums', fontWeight: 800, fontSize: '14px', color: '#ef4444' }}>
                       {formatLockCountdown(keyLockSeconds)}
                     </span>
                   </div>
@@ -4777,9 +4786,10 @@ export default function RymonConnect() {
                     }}
                     placeholder="RYMON-XXXX-XXXX-XXXX"
                     style={{
-                      ...styles.inputField,
+                      ...styles.keyInput,
                       textAlign: 'center',
-                      fontFamily: 'monospace',
+                      fontFamily: 'var(--mono-font)',
+                      fontVariantNumeric: 'tabular-nums',
                       fontWeight: 700,
                       letterSpacing: '1px',
                       fontSize: '14px',
@@ -4863,7 +4873,7 @@ export default function RymonConnect() {
                   style={{
                     background: 'none',
                     border: 'none',
-                    color: '#00f5ff',
+                    color: 'var(--accent-bright)',
                     fontSize: '12px',
                     fontWeight: 700,
                     cursor: 'pointer',
@@ -4893,8 +4903,8 @@ export default function RymonConnect() {
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <AudioWaveformBars color={isLiveConnected ? '#00f5ff' : '#f59e0b'} bars={5} height={14} />
-                <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#94a3b8', letterSpacing: '0.06em' }}>
+                <AudioWaveformBars color={isLiveConnected ? 'var(--accent-core)' : '#f59e0b'} bars={5} height={14} />
+                <span className="sg-mono-num" style={{ fontSize: '10.5px', fontWeight: 700, color: '#94a3b8', letterSpacing: '0.06em' }}>
                   {isLiveConnected ? (ping !== null ? `MESH ONLINE · ${ping}ms` : 'MESH ONLINE') : 'CORE STANDBY'}
                 </span>
               </div>
@@ -4902,9 +4912,9 @@ export default function RymonConnect() {
                 type="button"
                 onClick={() => window.dispatchEvent(new CustomEvent('replay_rymon_intro'))}
                 style={{
-                  background: 'rgba(0, 245, 255, 0.08)',
-                  border: '1px solid rgba(0, 245, 255, 0.3)',
-                  color: '#00f5ff',
+                  background: 'var(--accent-soft)',
+                  border: '1px solid var(--accent-rim)',
+                  color: 'var(--accent-bright)',
                   fontSize: '10px',
                   fontWeight: 800,
                   letterSpacing: '0.06em',
@@ -5266,7 +5276,8 @@ export default function RymonConnect() {
                                 style={{
                                   height: '100%',
                                   width: `${fleetActivePercent}%`,
-                                  background: 'linear-gradient(90deg, #94a3b8 0%, #f59e0b 100%)',
+                                  background: 'linear-gradient(90deg, var(--accent-secondary) 0%, var(--accent-core) 60%, var(--accent-bright) 100%)',
+                                  boxShadow: '0 0 12px var(--accent-glow)',
                                   borderRadius: '999px',
                                   transition: 'width 0.55s cubic-bezier(0.22, 1, 0.36, 1)'
                                 }}
@@ -5286,13 +5297,13 @@ export default function RymonConnect() {
                           padding: '10px 18px',
                           minHeight: '42px',
                           borderRadius: '9px',
-                          background: 'linear-gradient(180deg, #fbbf24 0%, #d97706 100%)',
-                          color: '#07090e',
-                          fontWeight: 700,
+                          background: 'linear-gradient(135deg, var(--accent-bright) 0%, var(--accent-core) 100%)',
+                          color: 'var(--btn-ink)',
+                          fontWeight: 800,
                           fontSize: '12px',
-                          border: '1px solid rgba(254, 243, 199, 0.35)',
+                          border: '1px solid var(--accent-rim)',
                           cursor: 'pointer',
-                          boxShadow: '0 8px 20px -6px rgba(245, 158, 11, 0.45)'
+                          boxShadow: '0 8px 24px -6px var(--accent-glow)'
                         }}
                       >
                         + Mint New Key
@@ -6093,13 +6104,13 @@ export default function RymonConnect() {
                           <div style={{ fontSize: '13px', color: '#94a3b8' }}>
                             Invoice Cost ({genQuantity} Key{genQuantity > 1 ? 's' : ''} × {genDevicesMax} Device{genDevicesMax > 1 ? 's' : ''} × ₹{unitPlanPrice}):
                           </div>
-                          <div style={{ fontSize: '20px', fontWeight: 700, color: '#00d9ff' }}>
+                          <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--accent-bright)', fontFamily: 'var(--mono-font)', fontVariantNumeric: 'tabular-nums' }}>
                             {isOwner ? '₹0 (Owner Free Mint)' : `₹${projectedInvoice.toLocaleString('en-IN')}`}
                           </div>
                           {/* Customer retail price hint — private to reseller/admin */}
                           {!isOwner && currentUser?.role !== 'user' && projectedInvoice > 0 && (
-                            <div style={{ marginTop: '4px', fontSize: '11px', color: '#a16207', fontWeight: 700 }}>
-                              💡 Customer price: <span style={{ color: '#facc15' }}>₹{Math.ceil(projectedInvoice * 1.4).toLocaleString('en-IN')}</span>
+                            <div style={{ marginTop: '4px', fontSize: '11px', color: 'var(--accent-core)', fontWeight: 700, fontFamily: 'var(--mono-font)', fontVariantNumeric: 'tabular-nums' }}>
+                              💡 Customer price: <span style={{ color: 'var(--accent-bright)' }}>₹{Math.ceil(projectedInvoice * 1.4).toLocaleString('en-IN')}</span>
                             </div>
                           )}
                         </div>
@@ -6109,6 +6120,8 @@ export default function RymonConnect() {
                             style={{
                               fontSize: '16px',
                               fontWeight: 600,
+                              fontFamily: 'var(--mono-font)',
+                              fontVariantNumeric: 'tabular-nums',
                               color: isOwner ? '#05df72' : walletBalance >= projectedInvoice ? '#05df72' : '#ef4444'
                             }}
                           >
@@ -6764,18 +6777,18 @@ export default function RymonConnect() {
                               gap: '8px',
                               padding: '8px 10px',
                               borderRadius: '10px',
-                              background: 'rgba(4, 7, 15, 0.75)',
-                              border: '1px solid rgba(0, 217, 255, 0.2)',
+                              background: 'rgba(4, 7, 15, 0.78)',
+                              border: '1px solid var(--accent-rim)',
                               marginBottom: '10px'
                             }}>
-                              <code style={{ fontSize: '12px', fontWeight: 700, color: '#00d9ff', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              <code style={{ fontSize: '12px', fontWeight: 700, color: 'var(--accent-bright)', fontFamily: 'var(--mono-font)', fontVariantNumeric: 'tabular-nums', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                 {k.license_key}
                               </code>
                               <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
                                 <button
                                   type="button"
                                   onClick={() => handleCopyKey(k.license_key)}
-                                  style={{ ...styles.actionIconBtn, padding: '6px 10px', minHeight: '34px', fontSize: '11px', fontWeight: 700, color: copiedKey === k.license_key ? '#05df72' : '#00d9ff' }}
+                                  style={{ ...styles.actionIconBtn, padding: '6px 10px', minHeight: '34px', fontSize: '11px', fontWeight: 700, color: copiedKey === k.license_key ? '#05df72' : 'var(--accent-bright)' }}
                                 >
                                   {copiedKey === k.license_key ? '✓ Copied' : '📋 Copy'}
                                 </button>
@@ -6792,8 +6805,8 @@ export default function RymonConnect() {
 
                             {/* Telemetry & Devices */}
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', color: '#94a3b8', marginBottom: '10px' }}>
-                              <span>{k.devices_used}/{k.devices_max} Device • {k.device_hwid ? `🔒 ${k.device_hwid.slice(0, 10)}…` : '🟢 Unbound'}</span>
-                              <span style={{ fontWeight: 700, color: k.status === 'EXPIRED' ? '#ef4444' : '#e2e8f0' }}>
+                              <span className="sg-mono-num">{k.devices_used}/{k.devices_max} Device • {k.device_hwid ? `🔒 ${k.device_hwid.slice(0, 10)}…` : '🟢 Unbound'}</span>
+                              <span className="sg-mono-num" style={{ fontWeight: 700, color: k.status === 'EXPIRED' ? '#ef4444' : '#e2e8f0' }}>
                                 {formatRemainingTime(k.expires_at, k.status, k.is_paused, k.plan_duration, k.paused_at)}
                               </span>
                             </div>
@@ -6871,7 +6884,7 @@ export default function RymonConnect() {
                               <td style={styles.td}>
                                 <div style={{ fontWeight: 600, color: '#f8fafc' }}>{k.game}</div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
-                                  <code style={{ fontSize: '12px', color: '#00d9ff' }}>{k.license_key}</code>
+                                  <code style={{ fontSize: '12px', color: 'var(--accent-bright)', fontFamily: 'var(--mono-font)', fontVariantNumeric: 'tabular-nums' }}>{k.license_key}</code>
                                   <button
                                     onClick={() => handleCopyKey(k.license_key)}
                                     style={styles.miniCopyBtn}
@@ -6979,6 +6992,7 @@ export default function RymonConnect() {
                                     )}
                                 </div>
                                 <div
+                                  className="sg-mono-num"
                                   style={{
                                     fontSize: '11px',
                                     fontWeight: 700,
@@ -7005,16 +7019,16 @@ export default function RymonConnect() {
                               </td>
                               <td style={styles.td}>
                                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                                  <button
-                                    onClick={() => {
-                                      setCurrentKey(k.license_key)
-                                      handleSelectTab('license')
-                                    }}
-                                    style={{ ...styles.actionIconBtn, color: '#00d9ff' }}
-                                    title="View License Status & HWID"
-                                  >
-                                    <IconKey size={13} color="#00d9ff" />
-                                  </button>
+                                <button
+                                  onClick={() => {
+                                    setCurrentKey(k.license_key)
+                                    handleSelectTab('license')
+                                  }}
+                                  style={{ ...styles.actionIconBtn, color: 'var(--accent-core)' }}
+                                  title="View License Status & HWID"
+                                >
+                                  <IconKey size={13} color="var(--accent-core)" />
+                                </button>
                                   <button
                                     onClick={() => handleTogglePauseKey(k.license_key)}
                                     disabled={pauseLoadingKeys.has(k.license_key)}
@@ -8064,8 +8078,8 @@ export default function RymonConnect() {
                               }}
                             >
                               <span style={{ fontSize: '12px', color: '#94a3b8', fontWeight: 700 }}>{plan}</span>
-                              <span style={{ fontSize: '14px', color: '#05df72', fontWeight: 800, textAlign: 'center' }}>₹{cost}</span>
-                              <span style={{ fontSize: '14px', color: '#facc15', fontWeight: 800, textAlign: 'center' }}>₹{customerPrice}</span>
+                              <span className="sg-mono-num" style={{ fontSize: '14px', color: '#05df72', fontWeight: 800, textAlign: 'center' }}>₹{cost}</span>
+                              <span className="sg-mono-num" style={{ fontSize: '14px', color: 'var(--accent-bright)', fontWeight: 800, textAlign: 'center' }}>₹{customerPrice}</span>
                             </div>
                           )
                         })}
@@ -11685,7 +11699,7 @@ else:
                             borderRadius: '10px',
                             border: '1px solid rgba(255, 255, 255, 0.1)'
                           }}>
-                            <code style={{ fontSize: '14px', color: '#00d9ff', fontWeight: 800, letterSpacing: '1px', wordBreak: 'break-all' }}>
+                            <code style={{ fontSize: '14px', color: 'var(--accent-bright)', fontFamily: 'var(--mono-font)', fontVariantNumeric: 'tabular-nums', fontWeight: 800, letterSpacing: '1px', wordBreak: 'break-all' }}>
                               {currentKey || 'NO-KEY-LOADED'}
                             </code>
                             <button
@@ -11699,9 +11713,9 @@ else:
                               style={{
                                 padding: '4px 10px',
                                 borderRadius: '6px',
-                                background: 'rgba(0, 217, 255, 0.15)',
-                                border: '1px solid #00d9ff',
-                                color: '#00d9ff',
+                                background: 'var(--accent-soft)',
+                                border: '1px solid var(--accent-rim)',
+                                color: 'var(--accent-bright)',
                                 fontSize: '11px',
                                 fontWeight: 800,
                                 cursor: 'pointer'
@@ -11741,7 +11755,7 @@ else:
                           </div>
                           <div style={{ padding: '12px', background: '#07090e', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.06)' }}>
                             <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Application</div>
-                            <div style={{ fontSize: '12px', color: '#00d9ff', fontWeight: 800, marginTop: '4px' }}>
+                            <div style={{ fontSize: '12px', color: 'var(--accent-bright)', fontWeight: 800, marginTop: '4px' }}>
                               {targetLic?.game || 'Universal Client'}
                             </div>
                           </div>
@@ -11753,7 +11767,7 @@ else:
                     <div className="sg-card-box" style={styles.cardBox}>
                       <div style={styles.cardHeader}>
                         <h4 style={{ margin: 0, fontSize: '14px', fontWeight: 800, color: '#f8fafc', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <IconKey size={16} color="#00d9ff" /> Hardware ID (HWID) Binding
+                          <IconKey size={16} color="var(--accent-core)" /> Hardware ID (HWID) Binding
                         </h4>
                       </div>
                       <div className="sg-card-inner-pad" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -11937,9 +11951,7 @@ else:
                 maxWidth: '520px',
                 width: '92%',
                 textAlign: 'left',
-                padding: '24px',
-                border: '1px solid rgba(192, 132, 252, 0.4)',
-                boxShadow: '0 20px 50px rgba(0, 0, 0, 0.85), 0 0 35px rgba(168, 85, 247, 0.2)'
+                padding: '24px'
               }}
               onClick={(e) => e.stopPropagation()}
             >
@@ -12015,7 +12027,7 @@ else:
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', fontSize: '12px' }}>
                   <span style={{ color: '#94a3b8' }}>Total Extension Cost:</span>
-                  <span style={{ fontWeight: 800, color: isOwner ? '#fde047' : isInsufficient ? '#ef4444' : '#00d9ff' }}>
+                  <span className="sg-mono-num" style={{ fontWeight: 800, color: isOwner ? '#fde047' : isInsufficient ? '#ef4444' : 'var(--accent-bright)' }}>
                     {isOwner ? '👑 ₹0 (FREE UNLIMITED)' : `₹${totalCost.toLocaleString('en-IN')}`}
                   </span>
                 </div>
@@ -12023,11 +12035,11 @@ else:
                   <>
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', fontSize: '12px' }}>
                       <span style={{ color: '#94a3b8' }}>Your Current Wallet:</span>
-                      <span style={{ fontWeight: 700, color: '#f8fafc' }}>₹{currentBal.toLocaleString('en-IN')}</span>
+                      <span className="sg-mono-num" style={{ fontWeight: 700, color: '#f8fafc' }}>₹{currentBal.toLocaleString('en-IN')}</span>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: '8px', borderTop: '1px solid rgba(148, 163, 184, 0.15)', fontSize: '12px' }}>
                       <span style={{ color: '#94a3b8' }}>Remaining Wallet Balance:</span>
-                      <span style={{ fontWeight: 800, color: isInsufficient ? '#ef4444' : '#05df72' }}>
+                      <span className="sg-mono-num" style={{ fontWeight: 800, color: isInsufficient ? '#ef4444' : '#05df72' }}>
                         {isInsufficient ? `Insufficient by ₹${(totalCost - currentBal).toLocaleString('en-IN')}` : `₹${remainingBal.toLocaleString('en-IN')}`}
                       </span>
                     </div>
@@ -12080,9 +12092,7 @@ else:
                 maxWidth: '480px',
                 width: '92%',
                 textAlign: 'left',
-                padding: '24px',
-                border: '1px solid rgba(0, 217, 255, 0.35)',
-                boxShadow: '0 20px 50px rgba(0, 0, 0, 0.85), 0 0 28px rgba(0, 217, 255, 0.15)'
+                padding: '24px'
               }}
               onClick={(e) => e.stopPropagation()}
             >
@@ -12528,9 +12538,7 @@ else:
               maxWidth: '460px',
               width: '92%',
               textAlign: 'left',
-              padding: '24px',
-              border: '1px solid rgba(234, 179, 8, 0.4)',
-              boxShadow: '0 20px 50px rgba(0, 0, 0, 0.85), 0 0 28px rgba(234, 179, 8, 0.15)'
+              padding: '24px'
             }}
             onClick={(e) => e.stopPropagation()}
           >
@@ -12685,9 +12693,7 @@ else:
               maxWidth: '420px',
               width: '92%',
               textAlign: 'left',
-              padding: '24px',
-              border: '1px solid rgba(0, 217, 255, 0.35)',
-              boxShadow: '0 20px 50px rgba(0, 0, 0, 0.85), 0 0 28px rgba(0, 217, 255, 0.12)'
+              padding: '24px'
             }}
             onClick={(e) => e.stopPropagation()}
           >
@@ -12719,12 +12725,12 @@ else:
                 <span style={{ fontSize: '13px', color: '#cbd5e1' }}>Duration</span>
                 <span style={{ fontSize: '13px', fontWeight: 700, color: '#a78bfa' }}>{renewConfirmDays} Days</span>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ fontSize: '13px', color: '#cbd5e1' }}>Wallet Deduction</span>
-                <span style={{ fontSize: '13px', fontWeight: 700, color: isOwner ? '#05df72' : '#f59e0b' }}>
-                  {isOwner ? '₹0 (Owner Free)' : `₹${renewConfirmDays === 30 ? (securityPolicy.admin_sub_renew_fee_30d ?? 0) : (securityPolicy.admin_sub_renew_fee_60d ?? 0)}`}
-                </span>
-              </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ fontSize: '13px', color: '#cbd5e1' }}>Wallet Deduction</span>
+                  <span className="sg-mono-num" style={{ fontSize: '13px', fontWeight: 700, color: isOwner ? '#05df72' : 'var(--accent-bright)' }}>
+                    {isOwner ? '₹0 (Owner Free)' : `₹${renewConfirmDays === 30 ? (securityPolicy.admin_sub_renew_fee_30d ?? 0) : (securityPolicy.admin_sub_renew_fee_60d ?? 0)}`}
+                  </span>
+                </div>
             </div>
 
             {!isOwner && (
@@ -12760,9 +12766,7 @@ else:
               maxWidth: '480px',
               width: '92%',
               textAlign: 'left',
-              padding: '26px',
-              border: '1px solid rgba(5, 223, 114, 0.35)',
-              boxShadow: '0 20px 50px rgba(0, 0, 0, 0.85), 0 0 30px rgba(5, 223, 114, 0.15)'
+              padding: '26px'
             }}
             onClick={(e) => e.stopPropagation()}
           >
@@ -12909,9 +12913,7 @@ else:
               maxWidth: '520px',
               maxHeight: '90vh',
               overflowY: 'auto',
-              textAlign: 'left',
-              border: '1px solid rgba(139, 92, 246, 0.35)',
-              boxShadow: '0 24px 64px rgba(0, 0, 0, 0.75), 0 0 32px rgba(139, 92, 246, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.2)'
+              textAlign: 'left'
             }}
             onClick={(e) => e.stopPropagation()}
           >
@@ -13272,9 +13274,9 @@ else:
 const styles: Record<string, React.CSSProperties> = {
   appShell: {
     minHeight: '100vh',
-    backgroundColor: '#06080c',
-    color: '#f4f6f9',
-    fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+    backgroundColor: 'var(--bg-void)',
+    color: 'var(--text-main)',
+    fontFamily: 'var(--sans-font)',
     position: 'relative',
     overflowX: 'hidden'
   },
@@ -13284,14 +13286,13 @@ const styles: Record<string, React.CSSProperties> = {
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: '#06080c',
+    backgroundColor: 'transparent',
     backgroundImage: `
-      radial-gradient(circle 920px at 50% -15%, rgba(148, 163, 184, 0.08), transparent 68%),
-      radial-gradient(circle 720px at 90% 90%, rgba(245, 158, 11, 0.04), transparent 62%),
+      radial-gradient(circle 920px at 50% -15%, var(--accent-soft), transparent 68%),
       linear-gradient(rgba(255, 255, 255, 0.015) 1px, transparent 1px),
       linear-gradient(90deg, rgba(255, 255, 255, 0.015) 1px, transparent 1px)
     `,
-    backgroundSize: '100% 100%, 100% 100%, 48px 48px, 48px 48px',
+    backgroundSize: '100% 100%, 48px 48px, 48px 48px',
     pointerEvents: 'none',
     zIndex: 0
   },
@@ -13300,11 +13301,11 @@ const styles: Record<string, React.CSSProperties> = {
     alignItems: 'center',
     justifyContent: 'space-between',
     padding: '10px 18px',
-    backgroundColor: 'rgba(10, 13, 20, 0.92)',
-    backdropFilter: 'blur(8px)',
-    WebkitBackdropFilter: 'blur(8px)',
-    borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-    boxShadow: '0 6px 20px rgba(0, 0, 0, 0.4)',
+    backgroundColor: 'var(--glass-strong)',
+    backdropFilter: 'blur(22px) saturate(150%)',
+    WebkitBackdropFilter: 'blur(22px) saturate(150%)',
+    borderBottom: '1px solid rgba(255, 255, 255, 0.1)',
+    boxShadow: '0 10px 30px rgba(0, 0, 0, 0.52)',
     position: 'sticky',
     top: 0,
     zIndex: 50
@@ -13354,7 +13355,9 @@ const styles: Record<string, React.CSSProperties> = {
     touchAction: 'manipulation'
   },
   balanceAmount: {
-    color: '#a78bfa'
+    color: 'var(--accent-bright)',
+    fontFamily: 'var(--mono-font)',
+    fontVariantNumeric: 'tabular-nums'
   },
   telemetryPill: {
     display: 'flex',
@@ -13376,7 +13379,9 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#94a3b8'
   },
   pingText: {
-    color: '#38bdf8',
+    color: 'var(--accent-bright)',
+    fontFamily: 'var(--mono-font)',
+    fontVariantNumeric: 'tabular-nums',
     fontWeight: 600
   },
   userProfilePill: {
@@ -13392,14 +13397,14 @@ const styles: Record<string, React.CSSProperties> = {
     width: '24px',
     height: '24px',
     borderRadius: '6px',
-    backgroundColor: '#8b5cf6',
-    color: '#ffffff',
+    background: 'linear-gradient(135deg, var(--accent-bright), var(--accent-core))',
+    color: 'var(--btn-ink)',
     fontWeight: 800,
     fontSize: '12px',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    boxShadow: '0 0 8px rgba(139, 92, 246, 0.4)'
+    boxShadow: '0 0 12px var(--accent-glow)'
   },
   userNameBlock: {
     display: 'flex',
@@ -13412,7 +13417,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   userRoleTag: {
     fontSize: '10px',
-    color: '#a78bfa',
+    color: 'var(--accent-bright)',
     fontWeight: 600
   },
   headerLogoutBtn: {
@@ -13429,12 +13434,12 @@ const styles: Record<string, React.CSSProperties> = {
   },
   quickLoginBtn: {
     padding: '8px 16px',
-    background: 'linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%)',
-    boxShadow: '0 4px 14px rgba(139, 92, 246, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.2)',
-    color: '#ffffff',
+    background: 'linear-gradient(135deg, var(--accent-bright) 0%, var(--accent-core) 100%)',
+    boxShadow: '0 6px 20px -4px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.25)',
+    color: 'var(--btn-ink)',
     border: 'none',
-    borderRadius: '8px',
-    fontWeight: 600,
+    borderRadius: '999px',
+    fontWeight: 700,
     fontSize: '12px',
     cursor: 'pointer'
   },
@@ -13452,10 +13457,12 @@ const styles: Record<string, React.CSSProperties> = {
     maxWidth: '430px',
     margin: '32px auto',
     padding: '28px 24px',
-    background: 'linear-gradient(168deg, rgba(16, 21, 31, 0.96) 0%, rgba(9, 12, 18, 0.99) 100%)',
-    border: '1px solid rgba(255, 255, 255, 0.1)',
-    boxShadow: '0 28px 64px -16px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
-    borderRadius: '16px',
+    background: 'var(--glass-bg)',
+    border: '1px solid rgba(255, 255, 255, 0.11)',
+    borderTop: '1px solid rgba(255, 255, 255, 0.30)',
+    borderLeft: '1px solid rgba(255, 255, 255, 0.18)',
+    boxShadow: '0 6px 16px rgba(0, 0, 0, 0.45), 0 32px 80px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.16)',
+    borderRadius: '22px',
     position: 'relative',
     zIndex: 1
   },
@@ -13464,21 +13471,22 @@ const styles: Record<string, React.CSSProperties> = {
     alignItems: 'center',
     padding: '4px 10px',
     borderRadius: '6px',
-    backgroundColor: 'rgba(255, 255, 255, 0.04)',
-    color: '#94a3b8',
+    backgroundColor: 'var(--accent-soft)',
+    color: 'var(--accent-bright)',
     fontSize: '10px',
+    fontFamily: 'var(--mono-font)',
     fontWeight: 700,
     letterSpacing: '0.1em',
-    border: '1px solid rgba(255, 255, 255, 0.1)'
+    border: '1px solid var(--accent-rim)'
   },
   authTabSelector: {
     display: 'flex',
     gap: '4px',
-    backgroundColor: '#06080c',
+    backgroundColor: 'rgba(5, 3, 11, 0.78)',
     padding: '4px',
     borderRadius: '10px',
     marginBottom: '18px',
-    border: '1px solid rgba(255, 255, 255, 0.08)'
+    border: '1px solid rgba(255, 255, 255, 0.09)'
   },
   authTabBtn: {
     flex: 1,
@@ -13498,10 +13506,10 @@ const styles: Record<string, React.CSSProperties> = {
     transition: 'background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease'
   },
   authTabBtnActive: {
-    backgroundColor: 'rgba(245, 158, 11, 0.14)',
-    borderColor: 'rgba(245, 158, 11, 0.42)',
-    boxShadow: 'inset 0 1px 0 rgba(254, 243, 199, 0.16)',
-    color: '#fbbf24',
+    backgroundColor: 'var(--accent-soft)',
+    borderColor: 'var(--accent-rim)',
+    boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.18)',
+    color: 'var(--accent-bright)',
     fontWeight: 700
   },
   authHead: {
@@ -13529,9 +13537,9 @@ const styles: Record<string, React.CSSProperties> = {
   },
   keyInput: {
     padding: '11px 14px',
-    backgroundColor: '#06080c',
-    border: '1px solid rgba(255, 255, 255, 0.11)',
-    borderRadius: '8px',
+    backgroundColor: 'rgba(5, 3, 11, 0.76)',
+    border: '1px solid rgba(255, 255, 255, 0.12)',
+    borderRadius: '9px',
     color: '#f8fafc',
     fontSize: '13.5px',
     outline: 'none',
@@ -13542,9 +13550,9 @@ const styles: Record<string, React.CSSProperties> = {
   },
   selectInput: {
     padding: '11px 14px',
-    backgroundColor: '#06080c',
-    border: '1px solid rgba(255, 255, 255, 0.11)',
-    borderRadius: '8px',
+    backgroundColor: 'rgba(5, 3, 11, 0.76)',
+    border: '1px solid rgba(255, 255, 255, 0.12)',
+    borderRadius: '9px',
     color: '#f8fafc',
     fontSize: '13.5px',
     outline: 'none',
@@ -13567,16 +13575,16 @@ const styles: Record<string, React.CSSProperties> = {
   submitBtn: {
     padding: '12px 20px',
     minHeight: '44px',
-    background: 'linear-gradient(180deg, #fbbf24 0%, #d97706 100%)',
-    boxShadow: '0 8px 20px -6px rgba(245, 158, 11, 0.4), inset 0 1px 0 rgba(254, 243, 199, 0.45)',
-    color: '#06080c',
-    border: '1px solid rgba(254, 243, 199, 0.3)',
-    borderRadius: '8px',
-    fontWeight: 700,
+    background: 'linear-gradient(135deg, var(--accent-bright) 0%, var(--accent-core) 100%)',
+    boxShadow: '0 10px 26px -6px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.42)',
+    color: 'var(--btn-ink)',
+    border: '1px solid var(--accent-rim)',
+    borderRadius: '10px',
+    fontWeight: 800,
     fontSize: '13px',
     letterSpacing: '0.02em',
     cursor: 'pointer',
-    transition: 'transform 0.15s ease, filter 0.15s ease'
+    transition: 'transform 0.15s ease, filter 0.15s ease, box-shadow 0.2s ease'
   },
   primaryActionBtn: {
     padding: '10px 18px',
@@ -13608,8 +13616,8 @@ const styles: Record<string, React.CSSProperties> = {
   },
   sidebar: {
     width: '240px',
-    backgroundColor: 'rgba(10, 13, 20, 0.95)',
-    borderRight: '1px solid rgba(255, 255, 255, 0.08)',
+    backgroundColor: 'var(--glass-strong)',
+    borderRight: '1px solid rgba(255, 255, 255, 0.09)',
     padding: '16px 12px',
     display: 'flex',
     flexDirection: 'column',
@@ -13623,14 +13631,15 @@ const styles: Record<string, React.CSSProperties> = {
     left: 0,
     bottom: 0,
     zIndex: 100,
-    backgroundColor: 'rgba(10, 15, 28, 0.97)',
-    boxShadow: '8px 0 32px rgba(0, 0, 0, 0.6)'
+    backgroundColor: 'rgba(9, 7, 16, 0.97)',
+    boxShadow: '8px 0 32px rgba(0, 0, 0, 0.65)'
   },
   sidebarUserCard: {
     padding: '10px 12px',
     backgroundColor: 'rgba(255, 255, 255, 0.04)',
-    border: '1px solid rgba(255, 255, 255, 0.08)',
-    borderRadius: '8px',
+    border: '1px solid rgba(255, 255, 255, 0.09)',
+    borderTop: '1px solid rgba(255, 255, 255, 0.2)',
+    borderRadius: '10px',
     marginBottom: '8px'
   },
   sidebarUserRow: {
@@ -13642,8 +13651,8 @@ const styles: Record<string, React.CSSProperties> = {
     width: '28px',
     height: '28px',
     borderRadius: '6px',
-    backgroundColor: '#8b5cf6',
-    color: '#ffffff',
+    background: 'linear-gradient(135deg, var(--accent-bright), var(--accent-core))',
+    color: 'var(--btn-ink)',
     fontWeight: 800,
     fontSize: '12px',
     display: 'flex',
@@ -13700,10 +13709,10 @@ const styles: Record<string, React.CSSProperties> = {
     transition: 'all 0.15s ease'
   },
   navItemActive: {
-    backgroundColor: 'rgba(245, 158, 11, 0.1)',
+    backgroundColor: 'var(--accent-soft)',
     color: '#f8fafc',
     fontWeight: 700,
-    borderLeft: '2px solid #f59e0b'
+    borderLeft: '2px solid var(--accent-core)'
   },
   navIcon: {
     display: 'flex',
@@ -13716,10 +13725,12 @@ const styles: Record<string, React.CSSProperties> = {
   cyanMiniBadge: {
     marginLeft: 'auto',
     fontSize: '9px',
+    fontFamily: 'var(--mono-font)',
     padding: '2px 6px',
     borderRadius: '4px',
-    backgroundColor: 'rgba(139, 92, 246, 0.15)',
-    color: '#a78bfa',
+    backgroundColor: 'var(--accent-soft)',
+    color: 'var(--accent-bright)',
+    border: '1px solid var(--accent-rim)',
     fontWeight: 700
   },
   contentPane: {
@@ -13797,6 +13808,8 @@ const styles: Record<string, React.CSSProperties> = {
   statNum: {
     fontSize: '18px',
     fontWeight: 800,
+    fontFamily: 'var(--mono-font)',
+    fontVariantNumeric: 'tabular-nums',
     color: '#f8fafc',
     lineHeight: 1.2
   },
@@ -13953,16 +13966,17 @@ const styles: Record<string, React.CSSProperties> = {
   keyCodeText: {
     fontSize: '14px',
     fontWeight: 700,
-    color: '#a78bfa',
+    color: 'var(--accent-bright)',
     letterSpacing: '0.04em',
-    fontFamily: 'monospace',
+    fontFamily: 'var(--mono-font)',
+    fontVariantNumeric: 'tabular-nums',
     wordBreak: 'break-all'
   },
   copyKeyBtn: {
     padding: '8px 14px',
     minHeight: '36px',
-    background: '#8b5cf6',
-    color: '#ffffff',
+    background: 'linear-gradient(135deg, var(--accent-bright), var(--accent-core))',
+    color: 'var(--btn-ink)',
     fontWeight: 700,
     fontSize: '11px',
     border: 'none',
@@ -14031,7 +14045,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   deviceBarFill: {
     height: '100%',
-    background: '#8b5cf6'
+    background: 'linear-gradient(90deg, var(--accent-secondary), var(--accent-core))'
   },
   planBadge: {
     padding: '3px 8px',
@@ -14046,8 +14060,8 @@ const styles: Record<string, React.CSSProperties> = {
     width: '18px',
     height: '18px',
     borderRadius: '50%',
-    backgroundColor: '#8b5cf6',
-    color: '#ffffff',
+    background: 'linear-gradient(135deg, var(--accent-bright), var(--accent-core))',
+    color: 'var(--btn-ink)',
     fontSize: '10px',
     fontWeight: 800,
     display: 'flex',
@@ -14058,8 +14072,9 @@ const styles: Record<string, React.CSSProperties> = {
     width: '28px',
     height: '28px',
     borderRadius: '50%',
-    backgroundColor: 'rgba(139, 92, 246, 0.15)',
-    color: '#a78bfa',
+    backgroundColor: 'var(--accent-soft)',
+    color: 'var(--accent-bright)',
+    border: '1px solid var(--accent-rim)',
     fontSize: '12px',
     fontWeight: 700,
     display: 'flex',
@@ -14076,13 +14091,16 @@ const styles: Record<string, React.CSSProperties> = {
   roleBadge: {
     padding: '2px 6px',
     borderRadius: '4px',
-    backgroundColor: 'rgba(139, 92, 246, 0.15)',
-    color: '#a78bfa',
+    backgroundColor: 'var(--accent-soft)',
+    color: 'var(--accent-bright)',
+    border: '1px solid var(--accent-rim)',
     fontSize: '10px',
     fontWeight: 700
   },
   userBalanceGreen: {
     fontSize: '12px',
+    fontFamily: 'var(--mono-font)',
+    fontVariantNumeric: 'tabular-nums',
     fontWeight: 700,
     color: '#10b981'
   },
@@ -14149,9 +14167,9 @@ const styles: Record<string, React.CSSProperties> = {
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: 'rgba(5, 8, 16, 0.84)',
-    backdropFilter: 'blur(8px)',
-    WebkitBackdropFilter: 'blur(8px)',
+    backgroundColor: 'rgba(5, 3, 11, 0.80)',
+    backdropFilter: 'blur(12px)',
+    WebkitBackdropFilter: 'blur(12px)',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -14162,10 +14180,12 @@ const styles: Record<string, React.CSSProperties> = {
     maxWidth: '440px',
     width: '92%',
     padding: '24px 20px',
-    backgroundColor: '#0c1018',
+    backgroundColor: 'rgba(11, 8, 19, 0.86)',
     border: '1px solid rgba(255, 255, 255, 0.12)',
-    boxShadow: '0 24px 56px -12px rgba(0, 0, 0, 0.82), inset 0 1px 0 rgba(255, 255, 255, 0.09)',
-    borderRadius: '14px',
+    borderTop: '1px solid var(--accent-rim)',
+    borderLeft: '1px solid rgba(255, 255, 255, 0.18)',
+    boxShadow: '0 24px 64px -12px rgba(0, 0, 0, 0.86), 0 0 38px var(--accent-soft), inset 0 1px 0 rgba(255, 255, 255, 0.18)',
+    borderRadius: '18px',
     textAlign: 'center'
   },
   modalTitle: {

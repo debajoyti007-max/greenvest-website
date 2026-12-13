@@ -44,11 +44,11 @@ function LoadingFallback() {
     <div
       style={{
         minHeight: '100vh',
-        background: '#040508',
+        background: 'var(--bg-void, #05030b)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        color: '#00f5ff',
+        color: 'var(--accent-core, #e2c17d)',
         fontFamily: 'system-ui, -apple-system, sans-serif',
       }}
     >
@@ -57,8 +57,8 @@ function LoadingFallback() {
           style={{
             width: '44px',
             height: '44px',
-            border: '3px solid rgba(0, 245, 255, 0.15)',
-            borderTopColor: '#00f5ff',
+            border: '3px solid var(--accent-soft, rgba(226, 193, 125, 0.16))',
+            borderTopColor: 'var(--accent-core, #e2c17d)',
             borderRadius: '50%',
             animation: 'spin 0.8s linear infinite',
             margin: '0 auto 16px',

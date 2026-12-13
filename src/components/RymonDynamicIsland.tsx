@@ -31,9 +31,9 @@ const RYMON_ISLAND_METRICS: IslandMetricsOverrides = {
 
 const TONE_PALETTE: Record<IslandTone, { accent: string; softBg: string; border: string }> = {
   info: {
-    accent: '#00d9ff',
-    softBg: 'rgba(0, 217, 255, 0.14)',
-    border: 'rgba(0, 217, 255, 0.34)',
+    accent: 'var(--accent-core, #e2c17d)',
+    softBg: 'var(--accent-soft, rgba(226, 193, 125, 0.16))',
+    border: 'var(--accent-rim, rgba(226, 193, 125, 0.44))',
   },
   success: {
     accent: '#05df72',

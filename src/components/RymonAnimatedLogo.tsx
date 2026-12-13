@@ -56,7 +56,7 @@ export default function RymonAnimatedLogo({
               position: 'absolute',
               inset: '-20%',
               borderRadius: '50%',
-              background: 'radial-gradient(circle, rgba(168, 85, 247, 0.34) 0%, rgba(0, 245, 255, 0.2) 50%, transparent 72%)',
+              background: 'radial-gradient(circle, var(--accent-soft, rgba(226, 193, 125, 0.28)) 0%, rgba(168, 85, 247, 0.14) 52%, transparent 74%)',
               pointerEvents: 'none',
               animation: 'rymonAuraPulse 4s ease-in-out infinite alternate',
               zIndex: 0,
@@ -84,9 +84,9 @@ export default function RymonAnimatedLogo({
             </linearGradient>
 
             <linearGradient id={`rymonNeon_${size}`} x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#c084fc" />
-              <stop offset="50%" stopColor="#00f5ff" />
-              <stop offset="100%" stopColor="#a855f7" />
+              <stop offset="0%" stopColor="var(--accent-bright, #fff3d6)" />
+              <stop offset="50%" stopColor="var(--accent-core, #e2c17d)" />
+              <stop offset="100%" stopColor="var(--accent-secondary, #8e55ff)" />
             </linearGradient>
           </defs>
 
@@ -120,7 +120,7 @@ export default function RymonAnimatedLogo({
             y1="30"
             x2="34"
             y2="70"
-            stroke="#00f5ff"
+            stroke="var(--accent-core, #e2c17d)"
             strokeWidth="1.5"
             strokeLinecap="round"
           />
@@ -145,13 +145,13 @@ export default function RymonAnimatedLogo({
             y1="54"
             x2="71"
             y2="74"
-            stroke="#00f5ff"
+            stroke="var(--accent-core, #e2c17d)"
             strokeWidth="1.8"
             strokeLinecap="round"
           />
 
           {/* Core Energy Intersection Node */}
-          <circle cx="40" cy="52" r="2.5" fill="#00f5ff" />
+          <circle cx="40" cy="52" r="2.5" fill="var(--accent-bright, #fff3d6)" />
         </svg>
       </div>
 

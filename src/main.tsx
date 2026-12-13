@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import ErrorBoundary from './components/ErrorBoundary'
+import { initRymonTheme } from './lib/rymonTheme'
+
+initRymonTheme()
 
 if (typeof window !== 'undefined') {
   // Normalize legacy hash-routed /#/admin links to HTML5 /admin

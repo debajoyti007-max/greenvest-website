@@ -24,7 +24,7 @@
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(167, 139, 250, 0.45);
+  background: var(--accent-core);
 }
 
 /* Desktop & Global Surface Classes */
@@ -69,8 +69,8 @@ button[type="submit"]:hover {
 
 /* Interactive Focus Ring */
 input:focus, select:focus, textarea:focus {
-  border-color: rgba(245, 158, 11, 0.55) !important;
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.14) !important;
+  border-color: var(--accent-rim) !important;
+  box-shadow: 0 0 0 2px var(--accent-soft) !important;
 }
 
 /* Desktop defaults for mobile-only elements */
@@ -347,13 +347,15 @@ input:focus, select:focus, textarea:focus {
     max-width: 420px !important;
     margin: 16px auto calc(40px + env(safe-area-inset-bottom, 20px)) !important;
     padding: 20px 16px !important;
-    border-radius: 14px !important;
-    background: rgba(14, 20, 36, 0.94) !important;
+    border-radius: 16px !important;
+    background: rgba(11, 8, 19, 0.94) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.28) !important;
+    border-left: 1px solid rgba(255, 255, 255, 0.16) !important;
     box-sizing: border-box !important;
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55) !important;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
   }
   .sg-auth-tab-selector {
     gap: 4px !important;
@@ -435,12 +437,14 @@ input:focus, select:focus, textarea:focus {
   }
   .sg-management-card {
     padding: 16px 14px !important;
-    border-radius: 12px !important;
-    background: rgba(15, 23, 42, 0.94) !important;
+    border-radius: 14px !important;
+    background: rgba(11, 8, 19, 0.94) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-    border: 1px solid rgba(255, 255, 255, 0.1) !important;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36) !important;
+    border: 1px solid rgba(255, 255, 255, 0.11) !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.24) !important;
+    border-left: 1px solid rgba(255, 255, 255, 0.14) !important;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
     width: 100% !important;
     max-width: 100% !important;
     min-width: 0 !important;
@@ -459,22 +463,24 @@ input:focus, select:focus, textarea:focus {
   .sg-stat-card {
     padding: 10px 12px !important;
     gap: 10px !important;
-    border-radius: 10px !important;
+    border-radius: 14px !important;
     touch-action: manipulation !important;
     cursor: pointer !important;
     user-select: none !important;
     box-sizing: border-box !important;
     min-height: 64px !important;
-    background: rgba(17, 24, 39, 0.94) !important;
+    background: rgba(11, 8, 19, 0.94) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-    border: 1px solid rgba(255, 255, 255, 0.1) !important;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32) !important;
+    border: 1px solid rgba(255, 255, 255, 0.11) !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.24) !important;
+    border-left: 1px solid rgba(255, 255, 255, 0.14) !important;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
     transition: transform 0.14s ease, border-color 0.14s ease !important;
   }
   .sg-stat-card:active {
-    border-color: rgba(167, 139, 250, 0.5) !important;
-    background: rgba(20, 28, 48, 0.96) !important;
+    border-color: var(--accent-rim) !important;
+    background: rgba(18, 14, 30, 0.96) !important;
     transform: translateY(-2px) !important;
   }
   .sg-stat-num {
@@ -513,12 +519,14 @@ input:focus, select:focus, textarea:focus {
   }
   .sg-card-box {
     padding: 14px 12px !important;
-    border-radius: 12px !important;
-    background: rgba(15, 23, 42, 0.94) !important;
+    border-radius: 14px !important;
+    background: rgba(11, 8, 19, 0.94) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-    border: 1px solid rgba(255, 255, 255, 0.1) !important;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36) !important;
+    border: 1px solid rgba(255, 255, 255, 0.11) !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.24) !important;
+    border-left: 1px solid rgba(255, 255, 255, 0.14) !important;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
     width: 100% !important;
     box-sizing: border-box !important;
   }
@@ -545,19 +553,21 @@ input:focus, select:focus, textarea:focus {
     transition: transform 0.14s ease, border-color 0.14s ease !important;
   }
   .sg-quick-grid > button:active {
-    border-color: rgba(0, 217, 255, 0.45) !important;
-    background: rgba(20, 30, 52, 0.96) !important;
+    border-color: var(--accent-rim) !important;
+    background: var(--accent-soft) !important;
     transform: scale(0.98) !important;
   }
 
   /* 8. Tables & Horizontal Scroll Container */
   .sg-table-card {
-    border-radius: 12px !important;
-    background: rgba(15, 23, 42, 0.94) !important;
+    border-radius: 14px !important;
+    background: rgba(11, 8, 19, 0.94) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-    border: 1px solid rgba(255, 255, 255, 0.1) !important;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36) !important;
+    border: 1px solid rgba(255, 255, 255, 0.11) !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.24) !important;
+    border-left: 1px solid rgba(255, 255, 255, 0.14) !important;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
     width: 100% !important;
     max-width: 100% !important;
     min-width: 0 !important;
@@ -641,12 +651,14 @@ input:focus, select:focus, textarea:focus {
     overflow-y: auto !important;
     -webkit-overflow-scrolling: touch !important;
     padding: 18px 14px !important;
-    border-radius: 14px !important;
-    background: rgba(17, 24, 39, 0.97) !important;
+    border-radius: 16px !important;
+    background: rgba(11, 8, 19, 0.96) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-    border: 1px solid rgba(255, 255, 255, 0.15) !important;
-    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.72) !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    border-top: 1px solid var(--accent-rim) !important;
+    border-left: 1px solid rgba(255, 255, 255, 0.18) !important;
+    box-shadow: 0 20px 52px rgba(0, 0, 0, 0.78), 0 0 32px var(--accent-soft), inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
     margin: auto !important;
     box-sizing: border-box !important;
   }
@@ -696,8 +708,8 @@ input:focus, select:focus, textarea:focus {
     background: rgba(255, 255, 255, 0.08) !important;
   }
   .sg-mobile-bottom-tab.active {
-    color: #a78bfa !important;
-    background: rgba(139, 92, 246, 0.18) !important;
+    color: var(--accent-bright) !important;
+    background: var(--accent-soft) !important;
   }
 }
 

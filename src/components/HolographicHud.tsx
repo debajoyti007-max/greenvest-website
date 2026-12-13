@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { getRymonVisualSnapshot, subscribeRymonTheme } from '../lib/rymonTheme'
 
 /**
  * Smooth ease-out animated counter so telemetry numbers roll dynamically instead of snapping.
@@ -57,7 +58,7 @@ export function AnimatedCounter({
  * Animated signal equalizer / telemetry spectrum bars.
  */
 export function AudioWaveformBars({
-  color = '#00f5ff',
+  color = 'var(--accent-core, #e2c17d)',
   bars = 5,
   height = 16,
 }: {
@@ -95,8 +96,9 @@ export function AudioWaveformBars({
 }
 
 /**
- * Attaches a global GPU-friendly pointer spotlight + subtle spatial 3D micro-tilt tracker
- * updating CSS variables (--mx, --my, --rx, --ry) directly on DOM nodes without React re-renders.
+ * Batched GPU-friendly pointer spotlight + spatial 3D micro-tilt tracker.
+ * Reads all card rects in a single pass before writing CSS vars (--mx, --my, --rx, --ry)
+ * to prevent layout thrashing, and disables itself automatically in eco tier or on touch.
  */
 export function SpotlightTracker() {
   useEffect(() => {
@@ -109,6 +111,11 @@ export function SpotlightTracker() {
     let scrollPauseUntil = 0
     let activeTiltCard: HTMLElement | null = null
     let pendingTiltCard: HTMLElement | null = null
+    let pointerX = 0
+    let pointerY = 0
+    let isEco = getRymonVisualSnapshot().qualityTier === 'eco'
+
+    const spotlightCollection = document.getElementsByClassName('sg-spotlight-card') as HTMLCollectionOf<HTMLElement>
 
     const resetTilt = (card: HTMLElement | null) => {
       if (!card) return
@@ -128,54 +135,76 @@ export function SpotlightTracker() {
       activeTiltCard = null
     }
 
+    const unsubscribeQuality = subscribeRymonTheme(() => {
+      const nextEco = getRymonVisualSnapshot().qualityTier === 'eco'
+      if (nextEco && !isEco) cancelAndResetAll()
+      isEco = nextEco
+    })
+
     const onScroll = () => {
       scrollPauseUntil = performance.now() + 140
       cancelAndResetAll()
     }
 
     const onPointerMove = (e: PointerEvent) => {
-      if (e.pointerType !== 'mouse' || performance.now() < scrollPauseUntil) return
-      if (rafId) cancelAnimationFrame(rafId)
-      const clientX = e.clientX
-      const clientY = e.clientY
+      if (isEco || e.pointerType !== 'mouse' || performance.now() < scrollPauseUntil) return
+      pointerX = e.clientX
+      pointerY = e.clientY
       const target = e.target as HTMLElement | null
-      const moveEpoch = tiltEpoch
       const candidateTiltCard = (target?.closest?.('.sg-3d-card') as HTMLElement | null) ?? null
       pendingTiltCard = candidateTiltCard
 
+      if (rafId) return
+      const moveEpoch = tiltEpoch
+
       rafId = requestAnimationFrame(() => {
         rafId = 0
-        if (moveEpoch !== tiltEpoch) return
+        if (isEco || moveEpoch !== tiltEpoch) return
 
-        const spotCard = target?.closest?.('.sg-spotlight-card') as HTMLElement | null
-        if (spotCard) {
-          const rect = spotCard.getBoundingClientRect()
-          spotCard.style.setProperty('--mx', `${clientX - rect.left}px`)
-          spotCard.style.setProperty('--my', `${clientY - rect.top}px`)
+        const viewH = window.innerHeight
+        const len = spotlightCollection.length
+        const cards: HTMLElement[] = []
+        const rects: DOMRect[] = []
+
+        // 1. Batched READ pass (prevents interleaved read/write layout thrashing)
+        for (let i = 0; i < len; i++) {
+          const el = spotlightCollection[i]
+          cards.push(el)
+          rects.push(el.getBoundingClientRect())
+        }
+        const tiltRect =
+          pendingTiltCard && window.innerWidth > 900 && pendingTiltCard.dataset.tiltDisabled !== 'true'
+            ? pendingTiltCard.getBoundingClientRect()
+            : null
+
+        // 2. Batched WRITE pass
+        for (let i = 0; i < cards.length; i++) {
+          const r = rects[i]
+          if (r.width < 8 || r.height < 8 || r.bottom < -40 || r.top > viewH + 40) continue
+          cards[i].style.setProperty('--mx', `${pointerX - r.left}px`)
+          cards[i].style.setProperty('--my', `${pointerY - r.top}px`)
         }
 
-        if (activeTiltCard && activeTiltCard !== candidateTiltCard) {
+        const nextTilt = pendingTiltCard
+        if (activeTiltCard && activeTiltCard !== nextTilt) {
           resetTilt(activeTiltCard)
         }
-        activeTiltCard = candidateTiltCard
+        activeTiltCard = nextTilt
         pendingTiltCard = null
-        if (!candidateTiltCard) return
 
-        // Disable pointer micro-tilt while flipped (or on compact viewports)
-        if (window.innerWidth <= 900 || candidateTiltCard.dataset.tiltDisabled === 'true') {
-          resetTilt(candidateTiltCard)
+        if (!nextTilt) return
+        if (!tiltRect || tiltRect.width < 16 || tiltRect.height < 16) {
+          resetTilt(nextTilt)
           return
         }
 
-        const rect = candidateTiltCard.getBoundingClientRect()
-        if (rect.width < 16 || rect.height < 16) return
-        const nx = (clientX - rect.left) / rect.width - 0.5
-        const ny = (clientY - rect.top) / rect.height - 0.5
-        const maxDeg = Number(candidateTiltCard.dataset.tiltMax) || 2.4
+        const nx = (pointerX - tiltRect.left) / tiltRect.width - 0.5
+        const ny = (pointerY - tiltRect.top) / tiltRect.height - 0.5
+        const maxDeg = Number(nextTilt.dataset.tiltMax) || 2.4
         const rx = (-ny * 2 * maxDeg).toFixed(2)
         const ry = (nx * 2 * maxDeg).toFixed(2)
-        candidateTiltCard.style.setProperty('--rx', `${rx}deg`)
-        candidateTiltCard.style.setProperty('--ry', `${ry}deg`)
+        nextTilt.style.setProperty('--rx', `${rx}deg`)
+        nextTilt.style.setProperty('--ry', `${ry}deg`)
       })
     }
 
@@ -185,7 +214,6 @@ export function SpotlightTracker() {
       const tracked = activeTiltCard || pendingTiltCard || leavingCard
       if (!tracked) return
       const related = e.relatedTarget as Node | null
-      // Preserve moves strictly between descendants inside the same 3D card
       if (related && tracked.contains(related)) return
       cancelAndResetAll()
     }
@@ -199,6 +227,7 @@ export function SpotlightTracker() {
     window.addEventListener('pointerout', onPointerOut, { passive: true })
     window.addEventListener('blur', onWindowBlur)
     return () => {
+      unsubscribeQuality()
       cancelAndResetAll()
       window.removeEventListener('scroll', onScroll)
       window.removeEventListener('pointermove', onPointerMove)
