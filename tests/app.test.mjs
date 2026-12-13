@@ -21,6 +21,7 @@ import {
   resolveUserLimits,
   resolveEffectivePriceMap
 } from '../src/lib/rymonKeyMath.ts'
+import { inferIslandTone } from '../src/lib/rymonIslandBus.ts'
 
 // 1. License Key Formats & Masking
 describe('RYMON License Key Formats & Sanitization', () => {
@@ -1128,4 +1129,22 @@ describe('Granular Per-App Access, Capability Limits & App Pricing', () => {
   })
 })
 
+describe('Dynamic Island Toast Tone Inference', () => {
+  test('Classifies purge and moderation success messages as success instead of Action Failed', () => {
+    assert.equal(inferIslandTone('🧹 Purged 14 EXPIRED keys!'), 'success')
+    assert.equal(inferIslandTone('🧹 Purged 3 expired keys (@reseller1).'), 'success')
+    assert.equal(inferIslandTone('🗑️ Key RYMON-FF-1234-5678 deleted.'), 'success')
+    assert.equal(inferIslandTone('RYMON-FF-1234-5678 has been BANNED.'), 'success')
+    assert.equal(inferIslandTone('RYMON-FF-1234-5678 has been UNBANNED.'), 'success')
+    assert.equal(inferIslandTone('✓ Saved dedicated rates for "Free Fire MAX"!'), 'success')
+  })
+
+  test('Keeps empty-result notices informational and genuine failures danger/warning', () => {
+    assert.equal(inferIslandTone('No EXPIRED keys found to delete.'), 'info')
+    assert.equal(inferIslandTone('❌ Failed to purge expired keys.'), 'danger')
+    assert.equal(inferIslandTone('Session expired — please sign in again.'), 'danger')
+    assert.equal(inferIslandTone('⚠️ Daily limit reached'), 'warning')
+    assert.equal(inferIslandTone('🔒 Permission Denied: Only Root Owner (@debajoyti) can edit.'), 'warning')
+  })
+})
 

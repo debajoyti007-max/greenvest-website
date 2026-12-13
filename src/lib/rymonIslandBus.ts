@@ -83,15 +83,49 @@ const scheduleExpiry = (kind: TimedKind, seq: number, durationMs: number) => {
 
 export const inferIslandTone = (message: string): IslandTone => {
   const trimmed = message.trim()
-  if (/^(❌|⛔|🚫)|\b(failed|error|denied|invalid|insufficient|expired|banned)\b/i.test(trimmed)) {
+
+  // 1. Explicit emoji/symbol severity prefixes always take precedence
+  if (/^(❌|⛔|🚫|🛑)/.test(trimmed)) {
     return 'danger'
   }
-  if (/^(⚠️|⚠|🔒|🛡️)|\b(warning|pause|maintenance|force update|caution|limit)\b/i.test(trimmed)) {
+  if (/^(⚠️|⚠|🔒|🛡️)/.test(trimmed)) {
     return 'warning'
   }
-  if (/^(✅|⚡|➕|🔄|📋|🎉)|\b(copied|generated|saved|updated|success|renewed|granted|cleared)\b/i.test(trimmed)) {
+  if (/^(✅|⚡|➕|🔄|📋|🎉|🧹|🗑️|✓|🔑|📥|🎁|👑)/.test(trimmed)) {
+    // Still flag explicit error phrasing if a caller prefixed a failure notice
+    if (/\b(failed|failure|error|denied|forbidden|unable to|rejected)\b/i.test(trimmed)) {
+      return 'danger'
+    }
     return 'success'
   }
+
+  // 2. Explicit failure phrases (avoids false positives on nouns like "Purged 14 EXPIRED keys!")
+  if (
+    /\b(failed|failure|error|denied|invalid|insufficient|forbidden|rejected|cannot|session expired|has expired|is expired|key expired|pass expired|is banned|unable to|unavailable|timed out|lockout)\b/i.test(
+      trimmed
+    )
+  ) {
+    return 'danger'
+  }
+
+  // 3. Explicit success actions
+  if (
+    /\b(purged|deleted|copied|generated|saved|updated|success|succeeded|renewed|granted|cleared|restored|reverted|unbanned|banned|paused|resumed|connected|registered|created|removed|extended|synced|verified|picked)\b/i.test(
+      trimmed
+    )
+  ) {
+    return 'success'
+  }
+
+  // 4. Neutral / informational notices before warnings
+  if (/^(ℹ️|\bNo\b)/i.test(trimmed)) {
+    return 'info'
+  }
+
+  if (/\b(warning|maintenance|force update|caution|limit reached|not found)\b/i.test(trimmed)) {
+    return 'warning'
+  }
+
   return 'info'
 }
 

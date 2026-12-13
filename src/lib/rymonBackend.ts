@@ -1464,6 +1464,38 @@ export function getGlobalPriceMap(): Record<string, number> {
   return { ...DEFAULT_KEY_PRICES }
 }
 
+export async function saveGlobalPriceMapWithSync(
+  prices: Record<string, number>
+): Promise<{ success: boolean; prices: Record<string, number>; error?: string; authError?: boolean }> {
+  const prev = getGlobalPriceMap()
+  if (!isCurrentSessionRootOwner()) {
+    return { success: false, prices: prev, error: 'Root Owner (@debajoyti) access required.' }
+  }
+  const clean: Record<string, number> = { ...DEFAULT_KEY_PRICES }
+  for (const k of Object.keys(DEFAULT_KEY_PRICES)) {
+    const val = Number(prices[k])
+    if (!Number.isNaN(val) && val >= 0) {
+      clean[k] = Math.round(val)
+    }
+  }
+  if (supabase) {
+    const remoteRes = await setSystemConfigRemote('global_key_prices', clean)
+    if (!remoteRes.success) {
+      return {
+        success: false,
+        prices: prev,
+        error: remoteRes.error || 'Failed to save global prices to cloud.',
+        authError: remoteRes.authError,
+      }
+    }
+  }
+  invalidatePricingCache()
+  try {
+    localStorage.setItem(GLOBAL_PRICE_STORAGE_KEY, JSON.stringify(clean))
+  } catch {}
+  return { success: true, prices: clean }
+}
+
 export function saveGlobalPriceMap(prices: Record<string, number>): Record<string, number> {
   if (!isCurrentSessionRootOwner()) {
     return getGlobalPriceMap()
@@ -1501,6 +1533,146 @@ export function getAppPriceMap(appName: string): Record<string, number> | null {
   const all = getAllAppPriceMaps()
   const key = Object.keys(all).find((k) => k.trim().toLowerCase() === cleanApp)
   return key ? all[key] : null
+}
+
+// Serialize same-client app_key_prices writes so sequential saves/clears
+// read the immediately preceding write cleanly before calling rpc_rymon_set_system_config.
+let appPriceMutationChain: Promise<void> = Promise.resolve()
+
+function enqueueAppPriceMutation<T>(task: () => Promise<T>): Promise<T> {
+  const run = appPriceMutationChain.then(task, task)
+  appPriceMutationChain = run.then(
+    () => undefined,
+    () => undefined
+  )
+  return run
+}
+
+export async function saveAppPriceMapWithSync(
+  appName: string,
+  prices: Record<string, number>
+): Promise<{ success: boolean; prices: Record<string, number>; error?: string; authError?: boolean }> {
+  return enqueueAppPriceMutation(async () => {
+    const prev = getAppPriceMap(appName) || getGlobalPriceMap()
+    if (!isCurrentSessionRootOwner()) {
+      return { success: false, prices: prev, error: 'Root Owner (@debajoyti) access required.' }
+    }
+    const cleanKey = isCanonicalFreeFireApp(appName) ? 'free fire max' : appName.trim().toLowerCase()
+    const all = getAllAppPriceMaps()
+    const existingKey = Object.keys(all).find((k) => k.trim().toLowerCase() === cleanKey) || cleanKey
+    const base = getGlobalPriceMap()
+    const cleanMap: Record<string, number> = {}
+    for (const k of Object.keys(DEFAULT_KEY_PRICES)) {
+      const val = Number(prices[k])
+      cleanMap[k] = !Number.isNaN(val) && val >= 0 ? Math.round(val) : base[k]
+    }
+    let merged: Record<string, Record<string, number>> = { ...all, [existingKey]: cleanMap }
+    const sb = supabase
+    if (sb) {
+      try {
+        const { data, error: readErr } = await sb
+          .from('rymon_system_config')
+          .select('value')
+          .eq('key', 'app_key_prices')
+          .maybeSingle()
+        if (readErr) {
+          return {
+            success: false,
+            prices: prev,
+            error: readErr.message || `Failed to read cloud rates before saving "${appName}".`,
+          }
+        }
+        const freshFromDb = (
+          data?.value && typeof data.value === 'object' && !Array.isArray(data.value)
+            ? data.value
+            : {}
+        ) as Record<string, Record<string, number>>
+        const dbExistingKey =
+          Object.keys(freshFromDb).find((k) => k.trim().toLowerCase() === cleanKey) || existingKey
+        merged = { ...freshFromDb, [dbExistingKey]: cleanMap }
+      } catch (err: any) {
+        return {
+          success: false,
+          prices: prev,
+          error: err?.message || `Network error reading cloud rates before saving "${appName}".`,
+        }
+      }
+      const remoteRes = await setSystemConfigRemote('app_key_prices', merged)
+      if (!remoteRes.success) {
+        return {
+          success: false,
+          prices: prev,
+          error: remoteRes.error || `Failed to save rates for "${appName}" to cloud.`,
+          authError: remoteRes.authError,
+        }
+      }
+    }
+    invalidatePricingCache()
+    try {
+      localStorage.setItem(APP_PRICE_STORAGE_KEY, JSON.stringify(merged))
+    } catch {}
+    return { success: true, prices: cleanMap }
+  })
+}
+
+export async function clearAppPriceMapWithSync(
+  appName: string
+): Promise<{ success: boolean; error?: string; authError?: boolean }> {
+  return enqueueAppPriceMutation(async () => {
+    if (!isCurrentSessionRootOwner()) {
+      return { success: false, error: 'Root Owner (@debajoyti) access required.' }
+    }
+    if (!appName) return { success: true }
+    const cleanKey = isCanonicalFreeFireApp(appName) ? 'free fire max' : appName.trim().toLowerCase()
+    const all = getAllAppPriceMaps()
+    const existingKey = Object.keys(all).find((k) => k.trim().toLowerCase() === cleanKey)
+    const localNext = { ...all }
+    if (existingKey) delete localNext[existingKey]
+
+    let nextRemote = localNext
+    const sb = supabase
+    if (sb) {
+      try {
+        const { data, error: readErr } = await sb
+          .from('rymon_system_config')
+          .select('value')
+          .eq('key', 'app_key_prices')
+          .maybeSingle()
+        if (readErr) {
+          return {
+            success: false,
+            error: readErr.message || `Failed to read cloud rates before clearing "${appName}".`,
+          }
+        }
+        const freshFromDb = {
+          ...(data?.value && typeof data.value === 'object' && !Array.isArray(data.value)
+            ? (data.value as Record<string, Record<string, number>>)
+            : {}),
+        }
+        const matchKey = Object.keys(freshFromDb).find((k) => k.trim().toLowerCase() === cleanKey)
+        if (matchKey) delete freshFromDb[matchKey]
+        nextRemote = freshFromDb
+      } catch (err: any) {
+        return {
+          success: false,
+          error: err?.message || `Network error reading cloud rates before clearing "${appName}".`,
+        }
+      }
+      const remoteRes = await setSystemConfigRemote('app_key_prices', nextRemote)
+      if (!remoteRes.success) {
+        return {
+          success: false,
+          error: remoteRes.error || `Failed to clear custom rates for "${appName}" in cloud.`,
+          authError: remoteRes.authError,
+        }
+      }
+    }
+    invalidatePricingCache()
+    try {
+      localStorage.setItem(APP_PRICE_STORAGE_KEY, JSON.stringify(nextRemote))
+    } catch {}
+    return { success: true }
+  })
 }
 
 export function saveAppPriceMap(
@@ -2034,7 +2206,10 @@ export async function topUpUserBalanceBackend(
           actorRemainingBalance: rpcRes.sender_balance !== undefined ? Number(rpcRes.sender_balance) : undefined
         }
       }
-    } catch {}
+      return { success: false, error: 'Unexpected empty response during transfer.' }
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'Network error during balance transfer.' }
+    }
   }
 
   // Fallback storage update
@@ -2841,10 +3016,10 @@ export async function resetHwidBackend(
   }
 }
 
-export async function deleteLicenseBackend(
+export async function deleteLicenseWithResult(
   licenseKey: string,
   actorUsername: string = 'debajoyti'
-): Promise<boolean> {
+): Promise<{ success: boolean; error?: string }> {
   const cleanKey = licenseKey.trim().toUpperCase()
   const cleanActor = (actorUsername || 'debajoyti').trim()
   const isRootOwner = cleanActor.toLowerCase() === 'debajoyti'
@@ -2855,27 +3030,47 @@ export async function deleteLicenseBackend(
         p_license_key: cleanKey,
         p_session_token: getStoredSessionToken()
       })
-      if (rpcErr || (rpcRes && !rpcRes.success)) {
-        return false
+      if (rpcErr) {
+        return { success: false, error: rpcErr.message || 'Database error deleting license key.' }
       }
-    } catch {
-      return false
+      if (!rpcRes || !rpcRes.success) {
+        return {
+          success: false,
+          error: String(rpcRes?.error || rpcRes?.message || 'Permission Denied: You cannot delete keys outside your downline.')
+        }
+      }
+      // Cloud deletion succeeded under server RPC authorization; sync cache without stale local rejection.
+      const remaining = getStoredLicenses().filter((l) => l.license_key !== cleanKey)
+      saveStoredLicenses(remaining)
+      return { success: true }
+    } catch (e: any) {
+      return { success: false, error: e?.message || 'Network error deleting license key.' }
     }
   }
 
   const licenses = getStoredLicenses()
   if (!isRootOwner) {
     const lic = licenses.find((l) => l.license_key === cleanKey)
-    const creator = (lic?.creator_username || '').toLowerCase()
-    const allowedDownlines = getDownlineUsernamesSync(cleanActor, getStoredAccounts(), true)
-    if (creator === 'debajoyti' || !allowedDownlines.has(creator)) {
-      return false
+    if (lic) {
+      const creator = (lic.creator_username || '').toLowerCase()
+      const allowedDownlines = getDownlineUsernamesSync(cleanActor, getStoredAccounts(), true)
+      if (creator === 'debajoyti' || !allowedDownlines.has(creator)) {
+        return { success: false, error: 'Permission Denied: You cannot delete keys outside your downline.' }
+      }
     }
   }
 
   const remaining = licenses.filter((l) => l.license_key !== cleanKey)
   saveStoredLicenses(remaining)
-  return true
+  return { success: true }
+}
+
+export async function deleteLicenseBackend(
+  licenseKey: string,
+  actorUsername: string = 'debajoyti'
+): Promise<boolean> {
+  const res = await deleteLicenseWithResult(licenseKey, actorUsername)
+  return res.success
 }
 
 export async function deleteAccountBackend(
@@ -2967,11 +3162,11 @@ export async function deleteAccountBackend(
   return { success: true }
 }
 
-export async function bulkDeleteKeysBackend(
+export async function bulkDeleteKeysWithResult(
   creatorUsername: string,
   keyType: 'expired' | 'unused' | 'all',
   actorUsername: string = 'debajoyti'
-): Promise<number> {
+): Promise<{ success: boolean; count: number; error?: string }> {
   const cleanActor = (actorUsername || 'debajoyti').trim()
   const cleanTarget = (creatorUsername || '__ALL__').trim()
   const isAllScope = cleanTarget === '__ALL__' || cleanTarget === ''
@@ -2984,12 +3179,19 @@ export async function bulkDeleteKeysBackend(
         p_key_type: keyType,
         p_session_token: getStoredSessionToken()
       })
-      if (!rpcErr && rpcRes?.success) {
-        return Number(rpcRes.count || 0)
+      if (rpcErr) {
+        return { success: false, count: 0, error: rpcErr.message || 'Database error purging keys.' }
       }
-      return 0
-    } catch {
-      return 0
+      if (!rpcRes || !rpcRes.success) {
+        return {
+          success: false,
+          count: 0,
+          error: String(rpcRes?.error || rpcRes?.message || 'Permission denied or purge failed.')
+        }
+      }
+      return { success: true, count: Number(rpcRes.count || 0) }
+    } catch (e: any) {
+      return { success: false, count: 0, error: e?.message || 'Network error purging keys.' }
     }
   }
 
@@ -3012,7 +3214,16 @@ export async function bulkDeleteKeysBackend(
   })
   const count = licenses.length - remaining.length
   saveStoredLicenses(remaining)
-  return count
+  return { success: true, count }
+}
+
+export async function bulkDeleteKeysBackend(
+  creatorUsername: string,
+  keyType: 'expired' | 'unused' | 'all',
+  actorUsername: string = 'debajoyti'
+): Promise<number> {
+  const res = await bulkDeleteKeysWithResult(creatorUsername, keyType, actorUsername)
+  return res.success ? res.count : 0
 }
 
 export async function toggleBanStatusBackend(
@@ -3701,7 +3912,10 @@ export async function grantBonusTimeToKeyBackend(
         p_actor_username: cleanActor,
         p_session_token: getStoredSessionToken()
       })
-      if (!error && data && typeof data === 'object') {
+      if (error) {
+        return { success: false, message: error.message || 'Database error granting bonus time.' }
+      }
+      if (data && typeof data === 'object') {
         const res = data as {
           success: boolean
           new_expires_at?: string
@@ -3718,8 +3932,9 @@ export async function grantBonusTimeToKeyBackend(
         }
         return { success: false, message: res.message || 'Failed to grant bonus' }
       }
+      return { success: false, message: 'Unexpected empty response granting bonus time.' }
     } catch (e: any) {
-      console.warn('RPC rpc_rymon_grant_bonus_time error, using fallback:', e)
+      return { success: false, message: e?.message || 'Network error granting bonus time.' }
     }
   }
 
@@ -3785,15 +4000,19 @@ export async function bulkGrantBonusTimeBackend(
         p_creator_filter: creatorFilter || null,
         p_session_token: getStoredSessionToken()
       })
-      if (!error && data && typeof data === 'object') {
+      if (error) {
+        return { success: false, count: 0, message: error.message || 'Database error granting bulk bonus time.' }
+      }
+      if (data && typeof data === 'object') {
         const res = data as { success: boolean; count: number; message: string }
         if (res.success) {
           return { success: true, count: res.count, message: res.message }
         }
         return { success: false, count: 0, message: res.message || 'Failed to grant bulk bonus' }
       }
+      return { success: false, count: 0, message: 'Unexpected empty response granting bulk bonus time.' }
     } catch (e: any) {
-      console.warn('RPC rpc_rymon_bulk_grant_bonus_time error, using fallback:', e)
+      return { success: false, count: 0, message: e?.message || 'Network error granting bulk bonus time.' }
     }
   }
 
@@ -4367,7 +4586,10 @@ export async function createReferralCode(
       } else if (rpcRes?.error) {
         return { success: false, message: rpcRes.error }
       }
-    } catch {}
+      return { success: false, message: 'Unexpected empty response creating referral code.' }
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Network error creating referral code.' }
+    }
   }
 
   const stored = getStoredReferrals()
@@ -4386,13 +4608,23 @@ export async function createReferralCode(
     const actorWildcard = Boolean(actorAcc?.permissions?.allow_custom_apps)
     if (isOwnerUser) {
       const req = defaultPermissions || {}
-      const reqFf = (req.allow_ff_max ?? actorFfAllowed) && actorFfAllowed
+      const explicitHasFf = Array.isArray(req.allowed_apps) && req.allowed_apps.some(isCanonicalFreeFireApp)
+      const reqFf =
+        typeof req.allow_ff_max === 'boolean'
+          ? req.allow_ff_max && actorFfAllowed
+          : req.app_access_explicit
+          ? explicitHasFf && actorFfAllowed
+          : actorFfAllowed
       const reqApps = Array.isArray(req.allowed_apps)
         ? req.allowed_apps.filter((appName) => {
             if (!appName || isCanonicalFreeFireApp(appName)) return false
             return isUserAllowedForApp(actorAcc, appName, actorPolicy, actorApps)
           })
         : []
+      const targetDefaultDevices =
+        targetRole === 'admin'
+          ? (actorPolicy.admin_single_device_only ? 1 : 300)
+          : Math.max(1, Number(actorPolicy.reseller_max_devices_limit ?? 1))
       effectiveDefaultPerms = {
         dashboard: true,
         generate_key: (req.generate_key ?? true) && actorLimits.canGenerateKeys,
@@ -4408,7 +4640,7 @@ export async function createReferralCode(
         max_devices_override:
           typeof req.max_devices_override === 'number'
             ? Math.max(1, Math.min(actorLimits.maxDevices, req.max_devices_override))
-            : actorLimits.maxDevices < 300
+            : targetDefaultDevices > actorLimits.maxDevices
             ? actorLimits.maxDevices
             : null,
         max_bulk_override:

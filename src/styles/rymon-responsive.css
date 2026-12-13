@@ -84,10 +84,12 @@ input:focus, select:focus, textarea:focus {
 @media (max-width: 900px) {
   html, body, #root {
     overflow-x: hidden !important;
+    overflow-x: clip !important;
     max-width: 100vw !important;
   }
   .sg-app-shell {
     overflow-x: hidden !important;
+    overflow-x: clip !important;
     width: 100% !important;
     max-width: 100vw !important;
   }
@@ -115,7 +117,7 @@ input:focus, select:focus, textarea:focus {
 
   /* 1. Top Header */
   .sg-top-header {
-    padding: 8px 12px !important;
+    padding: 8px 10px !important;
     gap: 8px !important;
     position: sticky !important;
     top: 0 !important;
@@ -128,18 +130,17 @@ input:focus, select:focus, textarea:focus {
     justify-content: space-between !important;
     overflow: hidden !important;
     min-height: 52px !important;
-    max-height: 56px !important;
-    background: rgba(10, 15, 28, 0.94) !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4) !important;
+    max-height: 58px !important;
+    background: var(--glass-strong) !important;
+    backdrop-filter: blur(14px) saturate(145%) !important;
+    -webkit-backdrop-filter: blur(14px) saturate(145%) !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12) !important;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.56), inset 0 -1px 0 var(--accent-soft) !important;
   }
   .sg-header-left {
     gap: 8px !important;
-    flex: 0 1 auto !important;
+    flex: 1 1 auto !important;
     min-width: 0 !important;
-    max-width: calc(100% - 130px) !important;
     overflow: hidden !important;
     display: flex !important;
     align-items: center !important;
@@ -148,20 +149,21 @@ input:focus, select:focus, textarea:focus {
     display: flex !important;
     align-items: center !important;
     justify-content: center !important;
-    width: 44px !important;
-    height: 44px !important;
-    min-width: 44px !important;
-    min-height: 44px !important;
-    border-radius: 8px !important;
+    width: 40px !important;
+    height: 40px !important;
+    min-width: 40px !important;
+    min-height: 40px !important;
+    border-radius: 10px !important;
     background: rgba(255, 255, 255, 0.06) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    border: 1px solid rgba(255, 255, 255, 0.13) !important;
+    border-top-color: rgba(255, 255, 255, 0.24) !important;
     color: #f8fafc !important;
     cursor: pointer !important;
     padding: 0 !important;
     flex-shrink: 0 !important;
-    transition: transform 0.12s ease, background-color 0.12s ease !important;
+    transition: transform 0.12s ease, background-color 0.12s ease, border-color 0.15s ease !important;
     touch-action: manipulation !important;
   }
   .sg-mobile-menu-toggle:active {
@@ -201,9 +203,15 @@ input:focus, select:focus, textarea:focus {
     align-items: center !important;
     justify-content: flex-end !important;
   }
+  .sg-add-funds-btn {
+    padding: 5px 9px !important;
+    min-height: 34px !important;
+    font-size: 10.5px !important;
+    border-radius: 8px !important;
+  }
   .sg-balance-pill {
-    min-height: 36px !important;
-    padding: 6px 10px !important;
+    min-height: 34px !important;
+    padding: 5px 9px !important;
     font-size: 11px !important;
     border-radius: 8px !important;
     background: rgba(255, 255, 255, 0.06) !important;
@@ -218,7 +226,7 @@ input:focus, select:focus, textarea:focus {
     font-weight: 700 !important;
     display: inline-flex !important;
     align-items: center !important;
-    gap: 6px !important;
+    gap: 5px !important;
   }
   .sg-telemetry-pill {
     display: none !important;
@@ -236,14 +244,14 @@ input:focus, select:focus, textarea:focus {
     display: none !important;
   }
   .sg-header-logout-btn {
-    width: 44px !important;
-    height: 44px !important;
-    min-width: 44px !important;
-    min-height: 44px !important;
+    width: 38px !important;
+    height: 38px !important;
+    min-width: 38px !important;
+    min-height: 38px !important;
     display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
-    border-radius: 8px !important;
+    border-radius: 9px !important;
     background: rgba(239, 68, 68, 0.12) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
@@ -276,23 +284,23 @@ input:focus, select:focus, textarea:focus {
     width: 280px !important;
     max-width: 86vw !important;
     z-index: 1001 !important;
-    background: rgba(10, 15, 28, 0.97) !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    box-shadow: 0 0 36px rgba(0, 0, 0, 0.85) !important;
+    background: var(--glass-strong) !important;
+    backdrop-filter: blur(18px) saturate(145%) !important;
+    -webkit-backdrop-filter: blur(18px) saturate(145%) !important;
+    box-shadow: 0 0 42px rgba(0, 0, 0, 0.88), 0 0 28px -12px var(--accent-soft) !important;
     overflow-y: auto !important;
     -webkit-overflow-scrolling: touch !important;
     padding: 16px 14px calc(76px + env(safe-area-inset-bottom, 20px)) !important;
-    border-right: 1px solid rgba(255, 255, 255, 0.12) !important;
+    border-right: 1px solid var(--accent-rim) !important;
     animation: sgSlideDrawer 0.18s cubic-bezier(0.16, 1, 0.3, 1) both !important;
   }
   .sg-mobile-backdrop {
     display: block !important;
     position: fixed !important;
     inset: 0 !important;
-    background-color: rgba(3, 7, 18, 0.72) !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
+    background-color: rgba(4, 2, 10, 0.74) !important;
+    backdrop-filter: blur(4px) !important;
+    -webkit-backdrop-filter: blur(4px) !important;
     z-index: 1000 !important;
     animation: sgFadeIn 0.15s ease both !important;
   }
@@ -334,6 +342,7 @@ input:focus, select:focus, textarea:focus {
     max-width: 100vw !important;
     box-sizing: border-box !important;
     overflow-x: hidden !important;
+    overflow-x: clip !important;
   }
   .sg-view-container {
     width: 100% !important;
@@ -389,11 +398,12 @@ input:focus, select:focus, textarea:focus {
     align-items: stretch !important;
     width: 100% !important;
     box-sizing: border-box !important;
-    background: rgba(10, 15, 28, 0.9) !important;
+    background: var(--glass-bg) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-    border: 1px solid rgba(255, 255, 255, 0.1) !important;
-    border-radius: 10px !important;
+    border: 1px solid rgba(255, 255, 255, 0.11) !important;
+    border-top-color: rgba(255, 255, 255, 0.24) !important;
+    border-radius: 12px !important;
   }
   .sg-player-status-bar > div {
     width: 100% !important;
@@ -543,14 +553,16 @@ input:focus, select:focus, textarea:focus {
     align-items: center !important;
     gap: 8px !important;
     text-align: left !important;
-    border-radius: 8px !important;
-    background: rgba(17, 24, 39, 0.94) !important;
+    border-radius: 11px !important;
+    background: rgba(255, 255, 255, 0.04) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    border-top-color: rgba(255, 255, 255, 0.2) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
     box-sizing: border-box !important;
     touch-action: manipulation !important;
-    transition: transform 0.14s ease, border-color 0.14s ease !important;
+    transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease !important;
   }
   .sg-quick-grid > button:active {
     border-color: var(--accent-rim) !important;
@@ -590,7 +602,7 @@ input:focus, select:focus, textarea:focus {
   .sg-data-table th {
     padding: 10px 12px !important;
     font-size: 12px !important;
-    background: rgba(10, 15, 28, 0.96) !important;
+    background: var(--glass-strong) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
@@ -713,27 +725,56 @@ input:focus, select:focus, textarea:focus {
   }
 }
 
+@media (max-width: 520px) {
+  .sg-sub-pill {
+    display: none !important;
+  }
+  .sg-add-funds-label-long {
+    display: none !important;
+  }
+  .sg-add-funds-label-short {
+    display: inline !important;
+  }
+}
+
 /* ULTRA-COMPACT MOBILE BREAKPOINT (360px - 400px) */
 @media (max-width: 400px) {
   .sg-top-header {
     padding: 6px 8px !important;
-    gap: 6px !important;
+    gap: 5px !important;
     min-height: 48px !important;
   }
   .sg-header-left {
     gap: 6px !important;
   }
   .sg-brand-title {
-    max-width: 116px !important;
-    font-size: 13px !important;
+    max-width: 84px !important;
+    font-size: 12.5px !important;
   }
   .sg-header-right {
     gap: 4px !important;
   }
+  .sg-mobile-menu-toggle {
+    width: 36px !important;
+    height: 36px !important;
+    min-width: 36px !important;
+    min-height: 36px !important;
+  }
+  .sg-header-logout-btn {
+    width: 36px !important;
+    height: 36px !important;
+    min-width: 36px !important;
+    min-height: 36px !important;
+  }
   .sg-balance-pill {
-    padding: 4px 6px !important;
+    padding: 4px 7px !important;
     font-size: 10px !important;
-    min-height: 32px !important;
+    min-height: 34px !important;
+  }
+  .sg-add-funds-btn {
+    padding: 4px 7px !important;
+    font-size: 10px !important;
+    min-height: 34px !important;
   }
   .sg-user-profile-pill {
     padding: 2px !important;

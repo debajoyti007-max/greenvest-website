@@ -26,9 +26,9 @@ import {
   generateLicenseKeyBackend,
   topUpUserBalanceBackend,
   resetHwidBackend,
-  deleteLicenseBackend,
+  deleteLicenseWithResult,
   deleteAccountBackend,
-  bulkDeleteKeysBackend,
+  bulkDeleteKeysWithResult,
   toggleBanStatusBackend,
   extendLicenseBackend,
   selfServiceResetKeyHwidBackend,
@@ -48,11 +48,11 @@ import {
   bulkExtendAllKeysBackend,
   DEFAULT_KEY_PRICES,
   getGlobalPriceMap,
-  saveGlobalPriceMap,
+  saveGlobalPriceMapWithSync,
   getAllAppPriceMaps,
   getAppPriceMap,
-  saveAppPriceMap,
-  clearAppPriceMap,
+  saveAppPriceMapWithSync,
+  clearAppPriceMapWithSync,
   getAllUserCustomPriceMaps,
   getUserCustomPriceMap,
   saveUserCustomPriceMap,
@@ -118,6 +118,7 @@ import {
   emitIslandToast,
   endIslandProgress,
   startIslandProgress,
+  type IslandTone,
 } from '../lib/rymonIslandBus'
 
 const RymonDynamicIsland = lazy(() => import('../components/RymonDynamicIsland'))
@@ -690,6 +691,9 @@ export default function RymonConnect() {
   // Dynamic Pricing Management State (Owner)
   const [globalPrices, setGlobalPrices] = useState<Record<string, number>>(() => getGlobalPriceMap())
   const [pricingAppTarget, setPricingAppTarget] = useState<string>('')
+  const [pricingBusy, setPricingBusy] = useState(false)
+  const pricingOpSeqRef = useRef(0)
+  const [themeDialogOpen, setThemeDialogOpen] = useState(false)
   const [appPricesMaps, setAppPricesMaps] = useState<Record<string, Record<string, number>>>(() =>
     getAllAppPriceMaps()
   )
@@ -761,6 +765,7 @@ export default function RymonConnect() {
   const [showBulkExtendModal, setShowBulkExtendModal] = useState(false)
   const [bulkExtendDays, setBulkExtendDays] = useState<number>(1)
   const [bulkExtendBusy, setBulkExtendBusy] = useState(false)
+  const bulkDeletingRef = useRef(false)
   const [actionSuccessMsg, setActionSuccessMsg] = useState('')
   const [islandFailed, setIslandFailed] = useState(false)
   const canUseIsland = isAuthenticated && !islandFailed
@@ -2114,6 +2119,7 @@ export default function RymonConnect() {
   }
 
   const handleSelectPricingAppTarget = (appName: string) => {
+    pricingOpSeqRef.current += 1
     setPricingAppTarget(appName)
     if (!appName) {
       setGlobalPrices(getGlobalPriceMap())
@@ -2123,42 +2129,89 @@ export default function RymonConnect() {
     setGlobalPrices(existingAppMap ? { ...getGlobalPriceMap(), ...existingAppMap } : getGlobalPriceMap())
   }
 
-  const handleSaveGlobalDefaultPrices = (e: React.FormEvent) => {
+  const handleSaveGlobalDefaultPrices = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!isRootOwner) {
-      showToast('🔒 Permission Denied: Only Root Owner (@debajoyti) can edit global or per-app base pricing.')
+      showToast('🔒 Permission Denied: Only Root Owner (@debajoyti) can edit global or per-app base pricing.', 'warning')
       return
     }
-    if (pricingAppTarget) {
-      const savedApp = saveAppPriceMap(pricingAppTarget, globalPrices)
-      setAppPricesMaps(getAllAppPriceMaps())
-      setGlobalPrices(savedApp)
-      showToast(`✓ Saved dedicated rates for "${pricingAppTarget}"!`)
-      return
+    if (pricingBusy) return
+    const capturedTarget = pricingAppTarget
+    const capturedPrices = { ...globalPrices }
+    const capturedSeq = ++pricingOpSeqRef.current
+    setPricingBusy(true)
+    try {
+      if (capturedTarget) {
+        const res = await saveAppPriceMapWithSync(capturedTarget, capturedPrices)
+        if (!res.success) {
+          if (pricingOpSeqRef.current === capturedSeq) {
+            setGlobalPrices(res.prices)
+          }
+          showToast(`❌ ${res.error || `Failed to save rates for "${capturedTarget}".`}`, 'danger')
+          return
+        }
+        setAppPricesMaps(getAllAppPriceMaps())
+        if (pricingOpSeqRef.current === capturedSeq) {
+          setGlobalPrices(res.prices)
+        }
+        showToast(`✓ Saved dedicated rates for "${capturedTarget}"!`, 'success')
+        return
+      }
+      const res = await saveGlobalPriceMapWithSync(capturedPrices)
+      if (!res.success) {
+        if (pricingOpSeqRef.current === capturedSeq) {
+          setGlobalPrices(res.prices)
+        }
+        showToast(`❌ ${res.error || 'Failed to save default prices.'}`, 'danger')
+        return
+      }
+      if (pricingOpSeqRef.current === capturedSeq) {
+        setGlobalPrices(res.prices)
+      }
+      if (!targetPriceUser || !getUserCustomPriceMap(targetPriceUser)) {
+        setCustomUserPrices(res.prices)
+      }
+      showToast('✓ Default key prices updated for all Resellers & Admins!', 'success')
+    } finally {
+      setPricingBusy(false)
     }
-    const saved = saveGlobalPriceMap(globalPrices)
-    setGlobalPrices(saved)
-    if (!targetPriceUser || !getUserCustomPriceMap(targetPriceUser)) {
-      setCustomUserPrices(saved)
-    }
-    showToast('✓ Default key prices updated for all Resellers & Admins!')
   }
 
-  const handleResetGlobalDefaultPrices = () => {
+  const handleResetGlobalDefaultPrices = async () => {
     if (!isRootOwner) {
-      showToast('🔒 Permission Denied: Only Root Owner (@debajoyti) can reset global pricing.')
+      showToast('🔒 Permission Denied: Only Root Owner (@debajoyti) can reset global pricing.', 'warning')
       return
     }
-    if (pricingAppTarget) {
-      clearAppPriceMap(pricingAppTarget)
-      setAppPricesMaps(getAllAppPriceMaps())
-      setGlobalPrices(getGlobalPriceMap())
-      showToast(`↺ Cleared custom app rates for "${pricingAppTarget}" (now uses global default).`)
-      return
+    if (pricingBusy) return
+    const capturedTarget = pricingAppTarget
+    const capturedSeq = ++pricingOpSeqRef.current
+    setPricingBusy(true)
+    try {
+      if (capturedTarget) {
+        const res = await clearAppPriceMapWithSync(capturedTarget)
+        if (!res.success) {
+          showToast(`❌ ${res.error || `Failed to clear custom rates for "${capturedTarget}".`}`, 'danger')
+          return
+        }
+        setAppPricesMaps(getAllAppPriceMaps())
+        if (pricingOpSeqRef.current === capturedSeq) {
+          setGlobalPrices(getGlobalPriceMap())
+        }
+        showToast(`↺ Cleared custom app rates for "${capturedTarget}" (now uses global default).`, 'success')
+        return
+      }
+      const res = await saveGlobalPriceMapWithSync(DEFAULT_KEY_PRICES)
+      if (!res.success) {
+        showToast(`❌ ${res.error || 'Failed to restore default key prices.'}`, 'danger')
+        return
+      }
+      if (pricingOpSeqRef.current === capturedSeq) {
+        setGlobalPrices(res.prices)
+      }
+      showToast('↺ Default key prices restored to factory defaults.', 'success')
+    } finally {
+      setPricingBusy(false)
     }
-    const saved = saveGlobalPriceMap(DEFAULT_KEY_PRICES)
-    setGlobalPrices(saved)
-    showToast('↺ Default key prices restored to factory defaults.')
   }
 
   const handleSelectTargetPriceUser = (username: string, appScope: string = '') => {
@@ -2204,7 +2257,7 @@ export default function RymonConnect() {
 
   const handleGenerateKey = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!currentUser) return
+    if (!currentUser || authLoading) return
     setGenError('')
 
     const targetGameName = (isCustomAppMode ? customAppNameInput.trim() : genGame).trim()
@@ -2288,16 +2341,20 @@ export default function RymonConnect() {
     }
 
     setAuthLoading(true)
-    const res = await generateLicenseKeyBackend({
-      creator: currentUser,
-      game: targetGameName,
-      duration: genDuration,
-      customPrefix: genCustomPrefix,
-      devicesMax: genDevicesMax,
-      quantity: genQuantity,
-      isVipRealtime: false
-    })
-    setAuthLoading(false)
+    let res: Awaited<ReturnType<typeof generateLicenseKeyBackend>>
+    try {
+      res = await generateLicenseKeyBackend({
+        creator: currentUser,
+        game: targetGameName,
+        duration: genDuration,
+        customPrefix: genCustomPrefix,
+        devicesMax: genDevicesMax,
+        quantity: genQuantity,
+        isVipRealtime: false
+      })
+    } finally {
+      setAuthLoading(false)
+    }
 
     if (res.success && res.key) {
       const mintedKeys = res.keys && res.keys.length > 0 ? res.keys : [res.key]
@@ -2315,21 +2372,22 @@ export default function RymonConnect() {
         emitIslandKeyMint({
           keys: resolvedKeys,
           duration: genDuration,
-          gameName: genGame,
+          gameName: targetGameName,
           onCopyKeys: () =>
             resolvedKeys.length > 1
               ? handleCopyMultipleKeys(resolvedKeys, 'generated')
-              : handleCopyKey(resolvedKeys[0]),
+              : handleCopyKey(resolvedKeys[0], true),
           onCopySlip: () =>
             resolvedKeys.length > 1
-              ? handleCopyAllDeliverySlips(resolvedKeys, genDuration, genGame)
-              : handleCopyDeliverySlip(resolvedKeys[0], genDuration, genGame),
+              ? handleCopyAllDeliverySlips(resolvedKeys, genDuration, targetGameName)
+              : handleCopyDeliverySlip(resolvedKeys[0], genDuration, targetGameName),
         })
       } else {
         showToast(
           createdCount > 1
             ? `⚡ Generated ${createdCount} keys (${genDuration})! Wallet updated.`
-            : `Key ${res.key} generated! Wallet balance updated.`
+            : `Key ${res.key} generated! Wallet balance updated.`,
+          'success'
         )
       }
       // Refresh list
@@ -2391,6 +2449,7 @@ export default function RymonConnect() {
   // 8. TOP UP / TRANSFER USER BALANCE HANDLER
   const handleTopUpSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (topUpLoading) return
     if (!topUpTargetUser) {
       alert('Please select a target user.')
       return
@@ -2402,14 +2461,18 @@ export default function RymonConnect() {
     }
 
     setTopUpLoading(true)
-    const effectiveMode = isOwner ? topUpMode : 'add'
-    const res = await topUpUserBalanceBackend(
-      topUpTargetUser,
-      Number(topUpAmount),
-      effectiveMode,
-      currentUser?.username || 'debajoyti'
-    )
-    setTopUpLoading(false)
+    let res: Awaited<ReturnType<typeof topUpUserBalanceBackend>>
+    try {
+      const effectiveMode = isOwner ? topUpMode : 'add'
+      res = await topUpUserBalanceBackend(
+        topUpTargetUser,
+        Number(topUpAmount),
+        effectiveMode,
+        currentUser?.username || 'debajoyti'
+      )
+    } finally {
+      setTopUpLoading(false)
+    }
 
     if (res.success && res.newBalance !== undefined) {
       if (res.actorRemainingBalance !== undefined && currentUser) {
@@ -2440,7 +2503,12 @@ export default function RymonConnect() {
   }
 
   // 9. TELEMETRY MUTATIONS
-  const copyWithFeedback = async (value: string, successMessage: string, onFailure?: () => void) => {
+  const copyWithFeedback = async (
+    value: string,
+    successMessage?: string,
+    onFailure?: () => void,
+    onSuccess?: () => void
+  ) => {
     const copySession = authSessionInstanceRef.current
     try {
       if (!navigator?.clipboard?.writeText) {
@@ -2448,27 +2516,34 @@ export default function RymonConnect() {
       }
       await navigator.clipboard.writeText(value)
       if (authSessionInstanceRef.current !== copySession || isLoggingOutRef.current) return
-      showToast(successMessage)
+      onSuccess?.()
+      if (successMessage) showToast(successMessage, 'success')
     } catch {
       if (authSessionInstanceRef.current !== copySession || isLoggingOutRef.current) return
       onFailure?.()
-      showToast('❌ Clipboard access blocked — please copy manually below.')
+      showToast('❌ Clipboard access blocked — please copy manually below.', 'danger')
     }
   }
 
   const handleOpenAppSdkSection = (app: RegisteredApp) => {
     setSelectedSnippetAppId(String(app.id || app.name))
-    showToast(`Viewing connect code for "${app.name}"`)
+    showToast(`Viewing connect code for "${app.name}"`, 'info')
     requestAnimationFrame(() => {
       sdkSectionHeadingRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
       sdkSectionHeadingRef.current?.focus({ preventScroll: true })
     })
   }
 
-  const handleCopyKey = (keyString: string) => {
-    navigator.clipboard.writeText(keyString)
-    setCopiedKey(keyString)
-    setTimeout(() => setCopiedKey(null), 2000)
+  const handleCopyKey = (keyString: string, withToast: boolean = false) => {
+    void copyWithFeedback(
+      keyString,
+      withToast ? `📋 Copied key ${keyString} to clipboard!` : undefined,
+      undefined,
+      () => {
+        setCopiedKey(keyString)
+        setTimeout(() => setCopiedKey(null), 2000)
+      }
+    )
   }
 
   const formatDeliverySlip = (key: string, duration?: string, gameName?: string) => {
@@ -2498,26 +2573,32 @@ export default function RymonConnect() {
 
   const handleCopyDeliverySlip = (key: string, duration?: string, gameName?: string) => {
     const slip = formatDeliverySlip(key, duration, gameName)
-    navigator.clipboard.writeText(slip)
-    setCopiedDeliverySlip(key)
-    showToast('✅ Payment Successful Delivery Slip copied to clipboard!')
-    setTimeout(() => setCopiedDeliverySlip(null), 2500)
+    void copyWithFeedback(
+      slip,
+      '✅ Payment Successful Delivery Slip copied to clipboard!',
+      undefined,
+      () => {
+        setCopiedDeliverySlip(key)
+        setTimeout(() => setCopiedDeliverySlip(null), 2500)
+      }
+    )
   }
 
   const handleCopyAllDeliverySlips = (keys: string[], duration?: string, gameName?: string) => {
     if (!keys.length) return
     const slips = keys.map((k) => formatDeliverySlip(k, duration, gameName)).join('\n\n------------------------------\n\n')
-    navigator.clipboard.writeText(slips)
-    showToast(`✅ Copied ${keys.length} Payment & Delivery Slips to clipboard!`)
+    void copyWithFeedback(slips, `✅ Copied ${keys.length} Payment & Delivery Slips to clipboard!`)
   }
 
   const handleCopyMultipleKeys = (keys: string[], label: string) => {
     if (!keys.length) {
-      showToast(`No ${label} keys available to copy.`)
+      showToast(`No ${label} keys available to copy.`, 'info')
       return
     }
-    navigator.clipboard.writeText(keys.join('\n'))
-    showToast(`📋 Copied ${keys.length} ${label} key${keys.length > 1 ? 's' : ''} to clipboard!`)
+    void copyWithFeedback(
+      keys.join('\n'),
+      `📋 Copied ${keys.length} ${label} key${keys.length > 1 ? 's' : ''} to clipboard!`
+    )
   }
 
   const handleDownloadKeysTxt = (keys: string[], label: string) => {
@@ -2714,13 +2795,15 @@ export default function RymonConnect() {
     if (confirm(`Permanently delete license key ${keyString}?`)) {
       setDeleteLoadingKeys((prev) => new Set(prev).add(keyString))
       try {
-        const ok = await deleteLicenseBackend(keyString, currentUser?.username || 'debajoyti')
-        if (ok) {
-          showToast(`🗑️ Key ${keyString} deleted.`)
+        const res = await deleteLicenseWithResult(keyString, currentUser?.username || 'debajoyti')
+        if (res.success) {
+          showToast(`🗑️ Key ${keyString} deleted.`, 'success')
           refreshLicensesCommitted(currentUser)
           fetchAllActivities(currentUser).then(setActivities)
         } else {
-          alert('Permission Denied: You cannot delete keys outside your downline.')
+          const errMsg = res.error || 'Permission Denied: You cannot delete keys outside your downline.'
+          showToast(`❌ ${errMsg}`, 'danger')
+          alert(errMsg)
         }
       } finally {
         setDeleteLoadingKeys((prev) => {
@@ -2748,10 +2831,11 @@ export default function RymonConnect() {
         currentUser?.username || 'debajoyti'
       )
       if (res.success) {
-        showToast(res.message)
+        showToast(res.message, 'success')
         refreshLicensesCommitted(currentUser)
         fetchAllActivities(currentUser).then(setActivities)
       } else {
+        showToast(`❌ ${res.message}`, 'danger')
         alert(res.message)
       }
     } finally {
@@ -2764,6 +2848,7 @@ export default function RymonConnect() {
   }
 
   const handleQuickBulkDelete = async (keyType: 'expired' | 'unused' | 'all') => {
+    if (bulkDeletingRef.current) return
     if (keyType === 'all' && !isRootOwner) {
       alert('Power restriction: Only the Root Founder (debajoyti) can wipe ALL active keys.')
       return
@@ -2775,7 +2860,7 @@ export default function RymonConnect() {
         ? stats.unused
         : stats.total
     if (targetCount === 0) {
-      showToast(`No ${keyType.toUpperCase()} keys found to delete.`)
+      showToast(`No ${keyType.toUpperCase()} keys found to delete.`, 'info')
       return
     }
     const label =
@@ -2787,17 +2872,35 @@ export default function RymonConnect() {
     if (!confirm(`⚠️ Are you sure you want to permanently delete ${label}?`)) {
       return
     }
-    const count = await bulkDeleteKeysBackend(
-      '__ALL__',
-      keyType,
-      currentUser?.username || 'debajoyti'
-    )
-    showToast(`🧹 Purged ${count} ${keyType.toUpperCase()} key${count === 1 ? '' : 's'}!`)
-    refreshLicensesCommitted(currentUser)
-    fetchAllActivities(currentUser).then(setActivities)
-    fetchDatabaseStorageHealth(true).then((report) => {
-      if (report) setDbHealth(report)
-    })
+    bulkDeletingRef.current = true
+    try {
+      const res = await bulkDeleteKeysWithResult(
+        '__ALL__',
+        keyType,
+        currentUser?.username || 'debajoyti'
+      )
+      if (!res.success) {
+        const errMsg = res.error || `Failed to purge ${keyType.toUpperCase()} keys.`
+        showToast(`❌ ${errMsg}`, 'danger')
+        alert(errMsg)
+        return
+      }
+      if (res.count === 0) {
+        showToast(`No ${keyType.toUpperCase()} keys needed purging.`, 'info')
+      } else {
+        showToast(
+          `🧹 Purged ${res.count} ${keyType.toUpperCase()} key${res.count === 1 ? '' : 's'}!`,
+          'success'
+        )
+      }
+      refreshLicensesCommitted(currentUser)
+      fetchAllActivities(currentUser).then(setActivities)
+      fetchDatabaseStorageHealth(true).then((report) => {
+        if (report) setDbHealth(report)
+      })
+    } finally {
+      bulkDeletingRef.current = false
+    }
   }
 
   const handleToggleUserBan = async (targetUser: string, currentlyBanned: boolean) => {
@@ -2817,9 +2920,10 @@ export default function RymonConnect() {
       currentUser?.username || 'debajoyti'
     )
     if (res.success) {
-      showToast(res.message)
+      showToast(res.message, 'success')
       fetchAllAccounts(currentUser).then(setUsersList)
     } else {
+      showToast(`❌ ${res.message}`, 'danger')
       alert(res.message)
     }
   }
@@ -2872,6 +2976,7 @@ export default function RymonConnect() {
   }
 
   const handleApplyDeleteUserKeys = async () => {
+    if (bulkDeletingRef.current) return
     if (!targetDeleteUser) {
       alert('Please select a target scope or user.')
       return
@@ -2891,14 +2996,32 @@ export default function RymonConnect() {
     if (!confirm(`Confirm permanent deletion of ${deleteKeyType.toUpperCase()} keys for ${scopeLabel}?`)) {
       return
     }
-    const count = await bulkDeleteKeysBackend(
-      targetDeleteUser,
-      deleteKeyType,
-      currentUser?.username || 'debajoyti'
-    )
-    showToast(`🧹 Purged ${count} ${deleteKeyType} key${count === 1 ? '' : 's'} (${scopeLabel}).`)
-    refreshLicensesCommitted(currentUser)
-    fetchAllActivities(currentUser).then(setActivities)
+    bulkDeletingRef.current = true
+    try {
+      const res = await bulkDeleteKeysWithResult(
+        targetDeleteUser,
+        deleteKeyType,
+        currentUser?.username || 'debajoyti'
+      )
+      if (!res.success) {
+        const errMsg = res.error || `Failed to purge ${deleteKeyType} keys (${scopeLabel}).`
+        showToast(`❌ ${errMsg}`, 'danger')
+        alert(errMsg)
+        return
+      }
+      if (res.count === 0) {
+        showToast(`No ${deleteKeyType} keys found for ${scopeLabel}.`, 'info')
+      } else {
+        showToast(
+          `🧹 Purged ${res.count} ${deleteKeyType} key${res.count === 1 ? '' : 's'} (${scopeLabel}).`,
+          'success'
+        )
+      }
+      refreshLicensesCommitted(currentUser)
+      fetchAllActivities(currentUser).then(setActivities)
+    } finally {
+      bulkDeletingRef.current = false
+    }
   }
 
   const handleApplyExtendKey = async () => {
@@ -3023,6 +3146,7 @@ export default function RymonConnect() {
 
   const handleCreateReferral = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (refCreating) return
     if (!isOwner && refTargetRole !== 'reseller') {
       alert('Power restriction: Only Owners (debajoyti & ryzen) can issue Administrator invite codes. Admins can only invite downline Resellers.')
       return
@@ -3057,16 +3181,20 @@ export default function RymonConnect() {
 
     setRefCreating(true)
     const bal = typeof refInitialBal === 'number' ? refInitialBal : 0
-    const res = await createReferralCode(
-      currentUser?.username || 'debajoyti',
-      isOwner ? refTargetRole : 'reseller',
-      bal,
-      refCustomCode,
-      refMaxUses,
-      refSubDays,
-      invitePerms
-    )
-    setRefCreating(false)
+    let res: Awaited<ReturnType<typeof createReferralCode>>
+    try {
+      res = await createReferralCode(
+        currentUser?.username || 'debajoyti',
+        isOwner ? refTargetRole : 'reseller',
+        bal,
+        refCustomCode,
+        refMaxUses,
+        refSubDays,
+        invitePerms
+      )
+    } finally {
+      setRefCreating(false)
+    }
     if (res.success) {
       if (res.remainingBalance !== undefined && currentUser) {
         setWalletBalance(res.remainingBalance)
@@ -3074,7 +3202,7 @@ export default function RymonConnect() {
         setCurrentUser(updatedMe)
         localStorage.setItem('rymon_session_user', JSON.stringify(updatedMe))
       }
-      showToast(`Created ${refSubDays}D subscription invite code: ${res.code}`)
+      showToast(`Created ${refSubDays}D subscription invite code: ${res.code}`, 'success')
       setRefCustomCode('')
       setRefInitialBal('')
       const updatedList = await fetchReferralCodes(currentUser)
@@ -3089,15 +3217,22 @@ export default function RymonConnect() {
     const success = await deleteReferralCode(id, code, currentUser?.username || 'debajoyti')
     if (success) {
       setReferralList((prev) => prev.filter((r) => r.id !== id && (!code || r.code !== code)))
-      showToast('Invite code permanently deleted from database')
+      showToast('Invite code permanently deleted from database', 'success')
+    } else {
+      showToast('❌ Failed to delete invite code. Check permissions or retry.', 'danger')
     }
   }
 
   const handleCopyReferral = (code: string) => {
-    navigator.clipboard.writeText(code)
-    setCopiedRefCode(code)
-    showToast(`Copied ${code} to clipboard`)
-    setTimeout(() => setCopiedRefCode(null), 2500)
+    void copyWithFeedback(
+      code,
+      `Copied ${code} to clipboard`,
+      undefined,
+      () => {
+        setCopiedRefCode(code)
+        setTimeout(() => setCopiedRefCode(null), 2500)
+      }
+    )
   }
 
   const openRenewConfirmModal = (targetUsername: string, days: 30 | 60) => {
@@ -3106,14 +3241,18 @@ export default function RymonConnect() {
   }
 
   const handleRenewUserSubscription = async () => {
-    if (!renewConfirmTarget) return
+    if (!renewConfirmTarget || renewConfirmLoading) return
     setRenewConfirmLoading(true)
-    const res = await renewUserSubscriptionBackend(
-      renewConfirmTarget,
-      renewConfirmDays,
-      currentUser?.username || 'debajoyti'
-    )
-    setRenewConfirmLoading(false)
+    let res: Awaited<ReturnType<typeof renewUserSubscriptionBackend>>
+    try {
+      res = await renewUserSubscriptionBackend(
+        renewConfirmTarget,
+        renewConfirmDays,
+        currentUser?.username || 'debajoyti'
+      )
+    } finally {
+      setRenewConfirmLoading(false)
+    }
     setRenewConfirmTarget(null)
     if (res.success) {
       if (res.remainingBalance !== undefined && currentUser) {
@@ -3122,7 +3261,7 @@ export default function RymonConnect() {
         setCurrentUser(updatedMe)
         localStorage.setItem('rymon_session_user', JSON.stringify(updatedMe))
       }
-      showToast(`✅ ${res.message}`)
+      showToast(`✅ ${res.message}`, 'success')
       fetchAllAccounts(currentUser).then(setUsersList)
       refreshLicensesCommitted(currentUser)
       fetchAllActivities(currentUser).then(setActivities)
@@ -3133,20 +3272,24 @@ export default function RymonConnect() {
 
   const handleResetUserPassword = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!pwdModalUser) return
+    if (!pwdModalUser || pwdLoading) return
     if (!pwdNewValue.trim() || pwdNewValue.trim().length < 4) {
       alert('Password must be at least 4 characters.')
       return
     }
     setPwdLoading(true)
-    const res = await resetUserPasswordBackend(
-      pwdModalUser,
-      pwdNewValue.trim(),
-      currentUser?.username || 'debajoyti'
-    )
-    setPwdLoading(false)
+    let res: Awaited<ReturnType<typeof resetUserPasswordBackend>>
+    try {
+      res = await resetUserPasswordBackend(
+        pwdModalUser,
+        pwdNewValue.trim(),
+        currentUser?.username || 'debajoyti'
+      )
+    } finally {
+      setPwdLoading(false)
+    }
     if (res.success) {
-      showToast(`🔑 ${res.message}`)
+      showToast(`🔑 ${res.message}`, 'success')
       fetchAllAccounts(currentUser).then(setUsersList)
       fetchAllActivities(currentUser).then(setActivities)
       setPwdModalUser(null)
@@ -3770,14 +3913,14 @@ export default function RymonConnect() {
     }
   }, [isAuthenticated])
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, tone?: IslandTone) => {
     if (canUseIsland) {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current)
         toastTimerRef.current = null
       }
       setActionSuccessMsg('')
-      emitIslandToast(msg)
+      emitIslandToast(msg, tone ? { tone } : undefined)
       return
     }
     setActionSuccessMsg(msg)
@@ -4070,6 +4213,56 @@ export default function RymonConnect() {
     }
   }, [isStreamer, isReseller, isAdmin, isOwner, isRootOwner, activeTab])
 
+  // Keyboard Escape dismisses whichever modal or mobile drawer is topmost
+  useEffect(() => {
+    const hasOpenOverlay = Boolean(
+      showBulkExtendModal ||
+        editingApp ||
+        bonusModalKey ||
+        renewConfirmTarget ||
+        pwdModalUser ||
+        appPermModalUser ||
+        mobileMenuOpen
+    )
+    if (!hasOpenOverlay) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || themeDialogOpen) return
+      if (appPermModalUser && !appPermLoading) {
+        setAppPermModalUser(null)
+      } else if (pwdModalUser && !pwdLoading) {
+        setPwdModalUser(null)
+      } else if (renewConfirmTarget && !renewConfirmLoading) {
+        setRenewConfirmTarget(null)
+      } else if (bonusModalKey && !bonusLoading) {
+        setBonusModalKey(null)
+      } else if (editingApp && !editAppLoading) {
+        setEditingApp(null)
+        setPendingPolicyMirrorRetry(null)
+      } else if (showBulkExtendModal && !bulkExtendBusy) {
+        setShowBulkExtendModal(false)
+      } else if (mobileMenuOpen) {
+        setMobileMenuOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    themeDialogOpen,
+    showBulkExtendModal,
+    bulkExtendBusy,
+    editingApp,
+    editAppLoading,
+    bonusModalKey,
+    bonusLoading,
+    renewConfirmTarget,
+    renewConfirmLoading,
+    pwdModalUser,
+    pwdLoading,
+    appPermModalUser,
+    appPermLoading,
+    mobileMenuOpen
+  ])
+
   return (
     <div className="sg-app-shell" style={styles.appShell}>
 
@@ -4161,16 +4354,30 @@ export default function RymonConnect() {
               {/* ➕ Add Funds button for non-owner users */}
               {!isOwner && (
                 <button
+                  type="button"
                   onClick={() => handleSelectTab('add-balance')}
                   title="Add funds to your wallet via UPI / Razorpay"
+                  className="sg-add-funds-btn"
                   style={{
-                    display: 'inline-flex', alignItems: 'center', gap: '4px',
-                    padding: '4px 10px', borderRadius: '8px', border: '1px solid var(--accent-rim)',
-                    background: 'var(--accent-soft)', color: 'var(--accent-bright)',
-                    fontSize: '11px', fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap'
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '5px 11px',
+                    minHeight: '34px',
+                    borderRadius: '9px',
+                    border: '1px solid var(--accent-rim)',
+                    background: 'var(--accent-soft)',
+                    color: 'var(--accent-bright)',
+                    boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.16)',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    transition: 'transform 0.16s ease, filter 0.16s ease, border-color 0.16s ease'
                   }}
                 >
-                  ➕ Add Funds
+                  <span className="sg-add-funds-label-long">➕ Add Funds</span>
+                  <span className="sg-add-funds-label-short">+ Funds</span>
                 </button>
               )}
             </div>
@@ -4198,7 +4405,7 @@ export default function RymonConnect() {
             </span>
           </div>
 
-          <ThemePopupSwitcher />
+          <ThemePopupSwitcher onOpenChange={setThemeDialogOpen} />
 
           {/* User Profile Pill */}
           {isAuthenticated ? (
@@ -5024,6 +5231,7 @@ export default function RymonConnect() {
                 <>
                   <div style={styles.navCategoryHeader}>MY LICENSE</div>
                   <button
+                    className="sg-nav-item"
                     onClick={() => handleSelectTab('license')}
                     style={{
                       ...styles.navItem,
@@ -5042,6 +5250,7 @@ export default function RymonConnect() {
                 <>
                   <div style={styles.navCategoryHeader}>STREAMER</div>
                   <button
+                    className="sg-nav-item"
                     onClick={() => {
                       setMobileMenuOpen(false)
                       window.dispatchEvent(new CustomEvent('replay_rymon_intro'))
@@ -5059,6 +5268,7 @@ export default function RymonConnect() {
                 <>
                   <div style={styles.navCategoryHeader}>CORE</div>
                   <button
+                    className="sg-nav-item"
                     onClick={() => handleSelectTab('overview')}
                     style={{
                       ...styles.navItem,
@@ -5071,6 +5281,7 @@ export default function RymonConnect() {
 
                   <div style={styles.navCategoryHeader}>LICENSES</div>
                   <button
+                    className="sg-nav-item"
                     onClick={() => handleSelectTab('generate')}
                     style={{
                       ...styles.navItem,
@@ -5081,6 +5292,7 @@ export default function RymonConnect() {
                     <span>Generate Key</span>
                   </button>
                   <button
+                    className="sg-nav-item"
                     onClick={() => handleSelectTab('keys')}
                     style={{
                       ...styles.navItem,
@@ -5095,6 +5307,7 @@ export default function RymonConnect() {
                     <>
                       <div style={styles.navCategoryHeader}>PRICING</div>
                       <button
+                        className="sg-nav-item"
                         onClick={() => handleSelectTab('advance')}
                         style={{
                           ...styles.navItem,
@@ -5112,6 +5325,7 @@ export default function RymonConnect() {
                     <>
                       {isRootOwner && (
                         <button
+                          className="sg-nav-item"
                           onClick={() => handleSelectTab('connect-api')}
                           style={{
                             ...styles.navItem,
@@ -5126,6 +5340,7 @@ export default function RymonConnect() {
 
                       <div style={styles.navCategoryHeader}>MANAGEMENT</div>
                       <button
+                        className="sg-nav-item"
                         onClick={() => handleSelectTab('referrals')}
                         style={{
                           ...styles.navItem,
@@ -5137,6 +5352,7 @@ export default function RymonConnect() {
                         <span style={styles.cyanMiniBadge}>{isOwner ? 'OWNER' : 'ADMIN'}</span>
                       </button>
                       <button
+                        className="sg-nav-item"
                         onClick={() => handleSelectTab('users')}
                         style={{
                           ...styles.navItem,
@@ -5147,6 +5363,7 @@ export default function RymonConnect() {
                         <span>{isRootOwner ? 'Users (All)' : isOwner ? 'My Team' : 'My Resellers'}</span>
                       </button>
                       <button
+                        className="sg-nav-item"
                         onClick={() => handleSelectTab('add-balance')}
                         style={{
                           ...styles.navItem,
@@ -5159,6 +5376,7 @@ export default function RymonConnect() {
                       </button>
 
                       <button
+                        className="sg-nav-item"
                         onClick={() => handleSelectTab('advance')}
                         style={{
                           ...styles.navItem,
@@ -5172,6 +5390,7 @@ export default function RymonConnect() {
                       <div style={styles.navCategoryHeader}>SYSTEM</div>
                       {isRootOwner && (
                         <button
+                          className="sg-nav-item"
                           onClick={() => handleSelectTab('apps')}
                           style={{
                             ...styles.navItem,
@@ -5184,6 +5403,7 @@ export default function RymonConnect() {
                         </button>
                       )}
                       <button
+                        className="sg-nav-item"
                         onClick={() => handleSelectTab('delete')}
                         style={{
                           ...styles.navItem,
@@ -5199,7 +5419,8 @@ export default function RymonConnect() {
               )}
 
               {/* Bottom Drawer Actions */}
-              <div style={{ marginTop: '16px', paddingTop: '12px', borderTop: '1px solid rgba(255, 255, 255, 0.08)' }}>
+              <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid rgba(255, 255, 255, 0.08)' }}>
+                <ThemePopupSwitcher variant="drawer" onOpenChange={setThemeDialogOpen} />
                 <button
                   type="button"
                   onClick={() => {
@@ -5208,8 +5429,10 @@ export default function RymonConnect() {
                   }}
                   style={{
                     ...styles.navItem,
-                    background: 'rgba(239, 68, 68, 0.08)',
-                    border: '1px solid rgba(239, 68, 68, 0.25)',
+                    background: 'rgba(239, 68, 68, 0.1)',
+                    border: '1px solid rgba(239, 68, 68, 0.3)',
+                    boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+                    borderRadius: '10px',
                     color: '#f87171',
                     fontWeight: 700,
                     justifyContent: 'center'
@@ -5449,11 +5672,13 @@ export default function RymonConnect() {
 
                 {/* Live Player Status Bar (Playing Now vs Not Playing Breakdown) */}
                 <div
-                  className="sg-player-status-bar"
+                  className="sg-player-status-bar sg-spotlight-card"
                   style={{
-                    backgroundColor: '#0e131f',
-                    border: '1px solid rgba(255, 255, 255, 0.08)',
-                    borderRadius: '12px',
+                    backgroundColor: 'var(--glass-bg)',
+                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    borderTop: '1px solid rgba(255, 255, 255, 0.22)',
+                    boxShadow: '0 8px 24px -10px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+                    borderRadius: '14px',
                     padding: '12px 14px',
                     marginBottom: '16px',
                     display: 'flex',
@@ -5578,10 +5803,10 @@ export default function RymonConnect() {
                       </button>
                       <button
                         onClick={handleBulkResetAllHwid}
-                        style={{ ...styles.quickActionCard, borderColor: 'rgba(56, 189, 248, 0.3)' }}
+                        style={{ ...styles.quickActionCard, borderColor: 'var(--accent-rim)' }}
                       >
-                        <div style={{ ...styles.quickActionIcon, color: '#38bdf8' }}><IconRefresh /></div>
-                        <div style={{ ...styles.quickActionTitle, color: '#38bdf8' }}>Reset All HWID</div>
+                        <div style={{ ...styles.quickActionIcon, color: 'var(--accent-bright)' }}><IconRefresh /></div>
+                        <div style={{ ...styles.quickActionTitle, color: 'var(--accent-bright)' }}>Reset All HWID</div>
                       </button>
                       <button
                         onClick={() => handleSelectTab('keys')}
@@ -5739,8 +5964,9 @@ export default function RymonConnect() {
                               name="topUpMode"
                               checked={topUpMode === 'set'}
                               onChange={() => setTopUpMode('set')}
+                              style={{ accentColor: 'var(--accent-core)' }}
                             />
-                            <span style={{ fontWeight: topUpMode === 'set' ? 700 : 400, color: topUpMode === 'set' ? '#00d9ff' : '#94a3b8' }}>
+                            <span style={{ fontWeight: topUpMode === 'set' ? 700 : 400, color: topUpMode === 'set' ? 'var(--accent-bright)' : '#94a3b8' }}>
                               Set Exact Balance (Overwrites account balance)
                             </span>
                           </label>
@@ -5750,6 +5976,7 @@ export default function RymonConnect() {
                               name="topUpMode"
                               checked={topUpMode === 'add'}
                               onChange={() => setTopUpMode('add')}
+                              style={{ accentColor: '#10b981' }}
                             />
                             <span style={{ fontWeight: topUpMode === 'add' ? 700 : 400, color: topUpMode === 'add' ? '#05df72' : '#94a3b8' }}>
                               Add (Credit) to Existing Balance
@@ -5760,13 +5987,14 @@ export default function RymonConnect() {
                         <div className="sg-invoice-bar" style={{ ...styles.invoiceSummaryBox, marginTop: '18px' }}>
                           <div>
                             <div style={{ fontSize: '12px', color: '#94a3b8' }}>Your Current Admin Wallet:</div>
-                            <div style={{ fontSize: '16px', fontWeight: 700, color: '#00d9ff' }}>
+                            <div className="sg-mono-num" style={{ fontSize: '16px', fontWeight: 700, color: 'var(--accent-bright)' }}>
                               ₹{walletBalance.toLocaleString('en-IN')}
                             </div>
                           </div>
                           <div style={{ textAlign: 'right' }}>
                             <div style={{ fontSize: '12px', color: '#94a3b8' }}>Remaining After Transfer:</div>
                             <div
+                              className="sg-mono-num"
                               style={{
                                 fontSize: '16px',
                                 fontWeight: 700,
@@ -5784,11 +6012,14 @@ export default function RymonConnect() {
                         <button
                           type="submit"
                           disabled={topUpLoading}
+                          className="sg-cta-glow"
                           style={{
-                            ...styles.primaryActionBtn,
-                            background: '#05df72',
-                            color: '#07090e',
-                            fontWeight: 700
+                            ...styles.submitBtn,
+                            width: 'auto',
+                            minWidth: '210px',
+                            background: 'linear-gradient(135deg, var(--accent-bright) 0%, var(--accent-core) 100%)',
+                            color: 'var(--btn-ink)',
+                            fontWeight: 800
                           }}
                         >
                           {topUpLoading
@@ -5818,9 +6049,9 @@ export default function RymonConnect() {
                         style={{
                           padding: '6px 12px',
                           borderRadius: '8px',
-                          background: 'rgba(250, 204, 21, 0.15)',
-                          border: '1px solid rgba(250, 204, 21, 0.45)',
-                          color: '#fde047',
+                          background: 'var(--accent-soft)',
+                          border: '1px solid var(--accent-rim)',
+                          color: 'var(--accent-bright)',
                           fontSize: '11px',
                           fontWeight: 800
                         }}
@@ -5830,7 +6061,7 @@ export default function RymonConnect() {
                     )}
                     <div className="sg-balance-pill" style={styles.balancePill}>
                       <span>Wallet Balance:</span>
-                      <strong style={{ color: '#00d9ff', marginLeft: '6px' }}>
+                      <strong className="sg-mono-num" style={{ color: 'var(--accent-bright)', marginLeft: '6px' }}>
                         {isOwner ? '∞ FREE (OWNER)' : `₹${walletBalance.toLocaleString('en-IN')}`}
                       </strong>
                     </div>
@@ -6010,7 +6241,7 @@ export default function RymonConnect() {
                             const dlUrl = String(matchedAppRec?.download_url || '').trim()
                             return (
                               <div style={{ marginTop: '6px', fontSize: '11.5px', lineHeight: '1.4', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                <span style={{ color: '#00d9ff' }}>
+                                <span style={{ color: 'var(--accent-bright)' }}>
                                   🔑 <strong>KeyAuth App Isolation:</strong> Key will <u>ONLY</u> authenticate inside <strong>{activeAppName || 'selected app'}</strong> ({verInfo.versionMode === 'optional' ? `All Builds • Latest v${verInfo.version}` : verInfo.versionMode === 'minimum' ? `Min v${verInfo.minVersion}+ • Latest v${verInfo.version}` : `Strict v${verInfo.version}`}).
                                 </span>
                                 {dlUrl && (
@@ -6019,8 +6250,7 @@ export default function RymonConnect() {
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        navigator.clipboard.writeText(dlUrl)
-                                        showToast(`📋 Copied ${activeAppName} download URL`)
+                                        void copyWithFeedback(dlUrl, `📋 Copied ${activeAppName} download URL`)
                                       }}
                                       style={{ ...styles.chipBtn, padding: '2px 8px', fontSize: '10.5px', color: '#05df72', borderColor: 'rgba(5, 223, 114, 0.35)' }}
                                     >
@@ -6135,6 +6365,7 @@ export default function RymonConnect() {
                       <button
                         type="submit"
                         disabled={authLoading || !currentUserLimits.canGenerateKeys || (!isCustomAppMode && permittedGenApps.length === 0)}
+                        className="sg-cta-glow"
                         style={{
                           ...styles.submitBtn,
                           marginTop: '24px',
@@ -6188,16 +6419,16 @@ export default function RymonConnect() {
                               onClick={() => handleDownloadKeysTxt(genCreatedKeysList, `${genDuration}_${genCreatedGame}`)}
                               style={{
                                 ...styles.copyKeyBtn,
-                                background: 'rgba(0, 217, 255, 0.2)',
-                                border: '1px solid #00d9ff',
-                                color: '#00d9ff',
+                                background: 'var(--accent-soft)',
+                                border: '1px solid var(--accent-rim)',
+                                color: 'var(--accent-bright)',
                                 fontWeight: 800,
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '4px'
                               }}
                             >
-                              <IconDownload size={13} color="#00d9ff" /> DOWNLOAD .TXT
+                              <IconDownload size={13} color="var(--accent-bright)" /> DOWNLOAD .TXT
                             </button>
                             <button
                               type="button"
@@ -6357,15 +6588,17 @@ export default function RymonConnect() {
 
                 {/* Bulk Key Command & Filter Bar */}
                 <div
+                  className="sg-card-box"
                   style={{
                     display: 'flex',
                     flexDirection: 'column',
                     gap: '10px',
                     marginBottom: '14px',
                     padding: '12px 14px',
-                    backgroundColor: '#0e131f',
-                    border: '1px solid rgba(255, 255, 255, 0.08)',
-                    borderRadius: '10px'
+                    backgroundColor: 'var(--glass-bg)',
+                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    borderTop: '1px solid rgba(255, 255, 255, 0.22)',
+                    borderRadius: '14px'
                   }}
                 >
                   {/* Row 1: Status Filter Pills with Live Counts */}
@@ -6452,20 +6685,20 @@ export default function RymonConnect() {
                       }
                       style={{
                         padding: '6px 12px',
-                        borderRadius: '8px',
+                        borderRadius: '9px',
                         fontSize: '11px',
                         fontWeight: 800,
                         cursor: 'pointer',
-                        backgroundColor: 'rgba(0, 217, 255, 0.15)',
-                        border: '1px solid #00d9ff',
-                        color: '#00d9ff',
+                        backgroundColor: 'var(--accent-soft)',
+                        border: '1px solid var(--accent-rim)',
+                        color: 'var(--accent-bright)',
                         display: 'flex',
                         alignItems: 'center',
                         gap: '5px'
                       }}
                       title="Download all Unused (Waiting) keys as a .TXT file"
                     >
-                      <IconDownload size={13} color="#00d9ff" /> DOWNLOAD UNUSED .TXT
+                      <IconDownload size={13} color="var(--accent-bright)" /> DOWNLOAD UNUSED .TXT
                     </button>
                     <button
                       onClick={() =>
@@ -6583,20 +6816,20 @@ export default function RymonConnect() {
                       onClick={handleBulkResetAllHwid}
                       style={{
                         padding: '6px 12px',
-                        borderRadius: '8px',
+                        borderRadius: '9px',
                         fontSize: '11px',
                         fontWeight: 800,
                         cursor: 'pointer',
-                        backgroundColor: 'rgba(0, 217, 255, 0.15)',
-                        border: '1px solid #00d9ff',
-                        color: '#00d9ff',
+                        backgroundColor: 'var(--accent-soft)',
+                        border: '1px solid var(--accent-rim)',
+                        color: 'var(--accent-bright)',
                         display: 'flex',
                         alignItems: 'center',
                         gap: '5px'
                       }}
                       title="Unbind all devices across your keys without resetting active timers"
                     >
-                      <IconRefresh size={13} color="#00d9ff" /> RESET ALL HWID
+                      <IconRefresh size={13} color="var(--accent-bright)" /> RESET ALL HWID
                     </button>
                     <button
                       onClick={() => {
@@ -6935,7 +7168,7 @@ export default function RymonConnect() {
                                   <span style={styles.avatarTiny}>
                                     {(k.creator_username || 'U').charAt(0).toUpperCase()}
                                   </span>
-                                  <span style={{ fontWeight: 600, color: '#fde047' }}>
+                                  <span style={{ fontWeight: 600, color: 'var(--accent-bright)' }}>
                                     👑 @{k.creator_username}
                                   </span>
                                 </div>
@@ -7147,7 +7380,7 @@ export default function RymonConnect() {
                         <button
                           type="button"
                           onClick={() => setVisibleKeysLimit(filteredKeys.length)}
-                          style={{ ...styles.chipBtn, padding: '6px 12px', color: '#00d9ff' }}
+                          style={{ ...styles.chipBtn, padding: '6px 12px', color: 'var(--accent-bright)', borderColor: 'var(--accent-rim)' }}
                         >
                           Show All ({filteredKeys.length})
                         </button>
@@ -7232,13 +7465,13 @@ export default function RymonConnect() {
                       style={{
                         padding: btnPad,
                         minHeight: compactMobile ? '34px' : undefined,
-                        borderRadius: '6px',
+                        borderRadius: '8px',
                         fontSize: btnFont,
                         fontWeight: 800,
                         cursor: 'pointer',
-                        background: 'rgba(0, 217, 255, 0.16)',
-                        border: '1px solid rgba(0, 217, 255, 0.45)',
-                        color: '#00d9ff'
+                        background: 'var(--accent-soft)',
+                        border: '1px solid var(--accent-rim)',
+                        color: 'var(--accent-bright)'
                       }}
                       title="Set / Renew 30 Days Reseller Subscription"
                     >
@@ -7249,7 +7482,7 @@ export default function RymonConnect() {
                       style={{
                         padding: btnPad,
                         minHeight: compactMobile ? '34px' : undefined,
-                        borderRadius: '6px',
+                        borderRadius: '8px',
                         fontSize: btnFont,
                         fontWeight: 800,
                         cursor: 'pointer',
@@ -7266,20 +7499,20 @@ export default function RymonConnect() {
                         setTopUpTargetUser(u.username)
                         handleSelectTab('add-balance')
                       }}
-                      style={iconBtnStyle}
+                      style={{ ...iconBtnStyle, color: 'var(--accent-bright)' }}
                       title={isOwner ? 'Top up balance (Free Mint)' : 'Transfer balance from your wallet'}
                     >
-                      <IconWallet size={13} color="#00d9ff" />{compactMobile ? ' Top Up' : null}
+                      <IconWallet size={13} color="var(--accent-bright)" />{compactMobile ? ' Top Up' : null}
                     </button>
                     <button
                       onClick={() => {
                         handleSelectTargetPriceUser(u.username)
                         handleSelectTab('advance')
                       }}
-                      style={{ ...iconBtnStyle, color: '#fde047' }}
+                      style={{ ...iconBtnStyle, color: 'var(--accent-core)' }}
                       title="Set Individual Key Prices for this User"
                     >
-                      <IconPricing size={13} color="#fde047" />{compactMobile ? ' Rates' : null}
+                      <IconPricing size={13} color="var(--accent-core)" />{compactMobile ? ' Rates' : null}
                     </button>
                     {isRootOwner && !m.isTargetRootOwner && (() => {
                       const badgeTone = !m.userLimits.canGenerateKeys || !m.appBadge.hasAny
@@ -7287,7 +7520,7 @@ export default function RymonConnect() {
                         : m.appBadge.tone === 'emerald'
                         ? { bg: 'rgba(5, 223, 114, 0.16)', border: 'rgba(5, 223, 114, 0.45)', color: '#05df72' }
                         : m.appBadge.tone === 'cyan'
-                        ? { bg: 'rgba(0, 217, 255, 0.16)', border: 'rgba(0, 217, 255, 0.45)', color: '#00d9ff' }
+                        ? { bg: 'var(--accent-soft)', border: 'var(--accent-rim)', color: 'var(--accent-bright)' }
                         : { bg: 'rgba(249, 115, 22, 0.16)', border: 'rgba(249, 115, 22, 0.45)', color: '#fb923c' }
                       return (
                         <button
@@ -7296,7 +7529,7 @@ export default function RymonConnect() {
                           style={{
                             padding: btnPad,
                             minHeight: compactMobile ? '34px' : undefined,
-                            borderRadius: '6px',
+                            borderRadius: '8px',
                             fontSize: btnFont,
                             fontWeight: 800,
                             cursor: 'pointer',
@@ -7401,7 +7634,7 @@ export default function RymonConnect() {
                                   <div style={{ minWidth: 0, flex: 1 }}>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                       <span style={{ fontWeight: 700, color: '#f8fafc', fontSize: '14px' }}>{u.username}</span>
-                                      {m.isSelfRow && <span style={{ fontSize: '10px', color: '#00d9ff', fontWeight: 800 }}>(YOU)</span>}
+                                      {m.isSelfRow && <span style={{ fontSize: '10px', color: 'var(--accent-bright)', fontWeight: 800 }}>(YOU)</span>}
                                       <span style={styles.roleBadge}>{m.roleLabel}</span>
                                     </div>
                                     <div style={{ fontSize: '11.5px', color: '#64748b', wordBreak: 'break-all', marginTop: '2px' }}>
@@ -7438,16 +7671,16 @@ export default function RymonConnect() {
                                 <div style={{ background: 'rgba(255,255,255,0.03)', padding: '8px 10px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.06)' }}>
                                   <div style={{ fontSize: '10px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Subscription</div>
                                   {u.role === 'owner' ? (
-                                    <div style={{ fontSize: '12px', fontWeight: 700, color: '#fde047', marginTop: '4px' }}>
+                                    <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--accent-bright)', marginTop: '4px' }}>
                                       {m.isTargetRootOwner ? '👑 ROOT OWNER' : '👑 OWNER'}
                                     </div>
                                   ) : (
                                     <>
-                                      <div style={{
+                                      <div className="sg-mono-num" style={{
                                         fontSize: '10.5px',
                                         fontWeight: 800,
                                         marginTop: '4px',
-                                        color: m.isSubExpired ? '#ef4444' : m.daysLeft > 30 ? '#c084fc' : '#00d9ff'
+                                        color: m.isSubExpired ? '#ef4444' : m.daysLeft > 30 ? '#c084fc' : 'var(--accent-bright)'
                                       }}>
                                         {m.isSubExpired ? '🔴 EXPIRED' : `⏳ ${m.daysLeft}d (${m.subTierLabel})`}
                                       </div>
@@ -7492,7 +7725,7 @@ export default function RymonConnect() {
                                         </div>
                                         <div>
                                           <div style={{ fontWeight: 600, color: '#f8fafc' }}>
-                                            {u.username} {m.isSelfRow && <span style={{ fontSize: '10px', color: '#00d9ff' }}>(YOU)</span>}
+                                            {u.username} {m.isSelfRow && <span style={{ fontSize: '10px', color: 'var(--accent-bright)' }}>(YOU)</span>}
                                           </div>
                                           <div style={{ fontSize: '12px', color: '#64748b' }}>{u.email}</div>
                                         </div>
@@ -7523,7 +7756,7 @@ export default function RymonConnect() {
                                     </td>
                                     <td style={styles.td}>
                                       {u.role === 'owner' ? (
-                                        <span style={{ fontSize: '12px', fontWeight: 700, color: '#fde047' }}>
+                                        <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--accent-bright)' }}>
                                           {m.isTargetRootOwner ? '👑 ROOT OWNER' : '👑 OWNER'}
                                         </span>
                                       ) : (
@@ -7539,13 +7772,13 @@ export default function RymonConnect() {
                                                   ? 'rgba(239, 68, 68, 0.2)'
                                                   : m.daysLeft > 30
                                                   ? 'rgba(168, 85, 247, 0.2)'
-                                                  : 'rgba(0, 217, 255, 0.18)',
+                                                  : 'var(--accent-soft)',
                                                 border: m.isSubExpired
                                                   ? '1px solid rgba(239, 68, 68, 0.5)'
                                                   : m.daysLeft > 30
                                                   ? '1px solid rgba(168, 85, 247, 0.45)'
-                                                  : '1px solid rgba(0, 217, 255, 0.4)',
-                                                color: m.isSubExpired ? '#ef4444' : m.daysLeft > 30 ? '#c084fc' : '#00d9ff'
+                                                  : '1px solid var(--accent-rim)',
+                                                color: m.isSubExpired ? '#ef4444' : m.daysLeft > 30 ? '#c084fc' : 'var(--accent-bright)'
                                               }}
                                             >
                                               {m.isSubExpired ? '🔴 EXPIRED' : `⏳ ${m.daysLeft}d left (${m.subTierLabel})`}
@@ -7608,16 +7841,19 @@ export default function RymonConnect() {
                     : 'Estimated usage'
 
                   return (
-                    <div style={{
-                      background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, rgba(15, 23, 42, 0.85) 100%)',
-                      border: `1px solid ${badgeBorder}`,
-                      borderRadius: '14px',
-                      padding: '20px 22px',
-                      marginBottom: '24px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '12px'
-                    }}>
+                    <div
+                      className="sg-card-box sg-spotlight-card"
+                      style={{
+                        background: 'var(--glass-bg)',
+                        border: `1px solid ${badgeBorder}`,
+                        borderRadius: '16px',
+                        padding: '20px 22px',
+                        marginBottom: '24px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '12px'
+                      }}
+                    >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                           <span style={{ fontSize: '22px' }}>🛡️</span>
@@ -7647,7 +7883,7 @@ export default function RymonConnect() {
                         <div style={{
                           width: `${Math.min(100, Math.max(3, usedPct))}%`,
                           height: '100%',
-                          background: isCritical ? 'linear-gradient(90deg, #ef4444, #f97316)' : 'linear-gradient(90deg, #10b981, #00d9ff)',
+                          background: isCritical ? 'linear-gradient(90deg, #ef4444, #f97316)' : 'linear-gradient(90deg, #10b981, var(--accent-core))',
                           borderRadius: '4px'
                         }} />
                       </div>
@@ -7769,10 +8005,13 @@ export default function RymonConnect() {
 
                     <button
                       onClick={handleApplyDeleteUserKeys}
+                      className="sg-cta-glow"
                       style={{
                         ...styles.submitBtn,
                         marginTop: '24px',
-                        background: '#ef4444',
+                        background: 'linear-gradient(135deg, #ef4444 0%, #b91c1c 100%)',
+                        border: '1px solid rgba(252, 165, 165, 0.4)',
+                        boxShadow: '0 10px 24px -6px rgba(239, 68, 68, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.25)',
                         color: '#fff'
                       }}
                     >
@@ -7872,22 +8111,26 @@ export default function RymonConnect() {
                           style={{
                             marginTop: '18px',
                             padding: '12px 14px',
-                            borderRadius: '10px',
-                            background: isOwner ? 'rgba(250, 204, 21, 0.1)' : 'rgba(0, 217, 255, 0.08)',
-                            border: isOwner ? '1px solid rgba(250, 204, 21, 0.35)' : '1px solid rgba(0, 217, 255, 0.25)',
+                            borderRadius: '12px',
+                            background: 'rgba(5, 3, 11, 0.72)',
+                            border: '1px solid var(--accent-rim)',
+                            boxShadow: '0 6px 18px -10px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
                             display: 'flex',
                             justifyContent: 'space-between',
-                            alignItems: 'center'
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: '8px'
                           }}
                         >
                           <div style={{ fontSize: '12px', color: '#cbd5e1', fontWeight: 600 }}>
                             {isOwner ? '👑 Owner Extension Cost:' : '💳 Wallet Deduction:'}
                           </div>
                           <div
+                            className="sg-mono-num"
                             style={{
                               fontSize: '14px',
                               fontWeight: 800,
-                              color: isOwner ? '#fde047' : isInsufficient ? '#ef4444' : '#05df72'
+                              color: isOwner ? 'var(--accent-bright)' : isInsufficient ? '#ef4444' : '#05df72'
                             }}
                           >
                             {isOwner
@@ -7903,13 +8146,12 @@ export default function RymonConnect() {
                     <button
                       onClick={handleApplyExtendKey}
                       disabled={extendLoading || !targetExtendKey}
+                      className="sg-cta-glow"
                       style={{
                         ...styles.submitBtn,
                         marginTop: '20px',
-                        background: extendLoading || !targetExtendKey ? 'rgba(0, 217, 255, 0.25)' : '#00d9ff',
-                        color: extendLoading || !targetExtendKey ? '#94a3b8' : '#07090e',
-                        cursor: extendLoading || !targetExtendKey ? 'not-allowed' : 'pointer',
-                        opacity: extendLoading ? 0.7 : 1
+                        opacity: extendLoading || !targetExtendKey ? 0.55 : 1,
+                        cursor: extendLoading || !targetExtendKey ? 'not-allowed' : 'pointer'
                       }}
                     >
                       {extendLoading ? 'Extending Key...' : 'Extend Key Expiration'}
@@ -7954,6 +8196,7 @@ export default function RymonConnect() {
                           <label style={styles.formLabel}>RATE TARGET (GLOBAL OR SPECIFIC APP)</label>
                           <select
                             value={pricingAppTarget}
+                            disabled={pricingBusy}
                             onChange={(e) => handleSelectPricingAppTarget(e.target.value)}
                             style={styles.selectInput}
                           >
@@ -7994,20 +8237,25 @@ export default function RymonConnect() {
                         <div className="sg-flex-wrap-mobile" style={{ display: 'flex', gap: '10px', marginTop: '18px' }}>
                           <button
                             type="submit"
+                            disabled={pricingBusy}
+                            className="sg-cta-glow"
                             style={{
                               ...styles.submitBtn,
                               flex: 1,
-                              background: '#05df72',
-                              color: '#07090e',
-                              fontWeight: 800
+                              fontWeight: 800,
+                              opacity: pricingBusy ? 0.65 : 1,
+                              cursor: pricingBusy ? 'not-allowed' : 'pointer'
                             }}
                           >
-                            {pricingAppTarget
+                            {pricingBusy
+                              ? '⏳ SAVING RATES...'
+                              : pricingAppTarget
                               ? `💾 SAVE ${pricingAppTarget.toUpperCase()} PRICES`
                               : '💾 SAVE DEFAULT PRICES'}
                           </button>
                           <button
                             type="button"
+                            disabled={pricingBusy}
                             onClick={handleResetGlobalDefaultPrices}
                             style={{
                               padding: '10px 14px',
@@ -8017,7 +8265,8 @@ export default function RymonConnect() {
                               color: '#cbd5e1',
                               fontWeight: 700,
                               fontSize: '12px',
-                              cursor: 'pointer'
+                              cursor: pricingBusy ? 'not-allowed' : 'pointer',
+                              opacity: pricingBusy ? 0.65 : 1
                             }}
                           >
                             {pricingAppTarget ? '↺ Use Global' : '↺ Reset'}
@@ -8073,8 +8322,8 @@ export default function RymonConnect() {
                                 display: 'grid', gridTemplateColumns: '1fr 1fr 1fr',
                                 gap: '8px', alignItems: 'center',
                                 padding: '9px 12px', borderRadius: '10px',
-                                background: 'rgba(15, 23, 42, 0.65)',
-                                border: '1px solid rgba(255,255,255,0.06)'
+                                background: 'rgba(5, 3, 11, 0.72)',
+                                border: '1px solid rgba(255,255,255,0.08)'
                               }}
                             >
                               <span style={{ fontSize: '12px', color: '#94a3b8', fontWeight: 700 }}>{plan}</span>
@@ -8099,8 +8348,9 @@ export default function RymonConnect() {
                       <span
                         style={{
                           ...styles.cyanMiniBadge,
-                          background: 'rgba(250, 204, 21, 0.15)',
-                          color: '#fde047'
+                          background: 'var(--accent-soft)',
+                          borderColor: 'var(--accent-rim)',
+                          color: 'var(--accent-bright)'
                         }}
                       >
                         {isOwner ? 'PER RESELLER / ADMIN' : 'MY DOWNLINE RESELLERS'}
@@ -8181,11 +8431,10 @@ export default function RymonConnect() {
                       <div className="sg-flex-wrap-mobile" style={{ display: 'flex', gap: '10px', marginTop: '18px' }}>
                         <button
                           type="submit"
+                          className="sg-cta-glow"
                           style={{
                             ...styles.submitBtn,
                             flex: 1,
-                            background: 'linear-gradient(135deg, #facc15 0%, #eab308 100%)',
-                            color: '#07090e',
                             fontWeight: 800
                           }}
                         >
@@ -8241,9 +8490,9 @@ export default function RymonConnect() {
                                   style={{
                                     padding: '5px 10px',
                                     borderRadius: '8px',
-                                    background: 'rgba(250, 204, 21, 0.12)',
-                                    border: '1px solid rgba(250, 204, 21, 0.35)',
-                                    color: '#fde047',
+                                    background: 'var(--accent-soft)',
+                                    border: '1px solid var(--accent-rim)',
+                                    color: 'var(--accent-bright)',
                                     fontSize: '11px',
                                     fontWeight: 700,
                                     cursor: 'pointer',
@@ -8287,7 +8536,7 @@ export default function RymonConnect() {
                           }
                           style={{
                             ...styles.switchPill,
-                            background: securityPolicy.admin_single_device_only ? '#00d9ff' : 'rgba(30,36,50,0.8)'
+                            background: securityPolicy.admin_single_device_only ? 'var(--accent-core)' : 'rgba(255,255,255,0.12)'
                           }}
                         >
                           <div
@@ -8313,7 +8562,7 @@ export default function RymonConnect() {
                           }}
                           style={{
                             ...styles.switchPill,
-                            background: (securityPolicy.reseller_max_devices_limit ?? 1) === 1 ? '#00d9ff' : 'rgba(30,36,50,0.8)'
+                            background: (securityPolicy.reseller_max_devices_limit ?? 1) === 1 ? 'var(--accent-core)' : 'rgba(255,255,255,0.12)'
                           }}
                         >
                           <div
@@ -8326,7 +8575,7 @@ export default function RymonConnect() {
                       </div>
                     </div>
 
-                    <div className="sg-card-box" style={{ ...styles.cardBox, marginTop: '20px' }}>
+                    <div className="sg-card-box sg-spotlight-card" style={{ ...styles.cardBox, marginTop: '20px' }}>
                       <div className="sg-card-header-wrap" style={styles.cardHeader}>
                         <h4>🔑 Trial Key Settings</h4>
                         <span style={styles.cyanMiniBadge}>ROLE PERMISSIONS</span>
@@ -8345,7 +8594,7 @@ export default function RymonConnect() {
                           }
                           style={{
                             ...styles.switchPill,
-                            background: (securityPolicy.allow_admin_trial_keys ?? true) ? '#00d9ff' : 'rgba(30,36,50,0.8)'
+                            background: (securityPolicy.allow_admin_trial_keys ?? true) ? 'var(--accent-core)' : 'rgba(255,255,255,0.12)'
                           }}
                         >
                           <div
@@ -8370,7 +8619,7 @@ export default function RymonConnect() {
                           }
                           style={{
                             ...styles.switchPill,
-                            background: securityPolicy.allow_reseller_trial_keys ? '#00d9ff' : 'rgba(30,36,50,0.8)'
+                            background: securityPolicy.allow_reseller_trial_keys ? 'var(--accent-core)' : 'rgba(255,255,255,0.12)'
                           }}
                         >
                           <div
@@ -8384,16 +8633,10 @@ export default function RymonConnect() {
                     </div>
 
                     {/* Multi-App Generation & Role Key Restrictions */}
-                    <div className="sg-card-box" style={{ ...styles.cardBox, marginTop: '20px' }}>
+                    <div className="sg-card-box sg-spotlight-card" style={{ ...styles.cardBox, marginTop: '20px' }}>
                       <div className="sg-card-header-wrap" style={styles.cardHeader}>
                         <h4>Multi-App &amp; Minting Permissions</h4>
-                        <span
-                          style={{
-                            ...styles.cyanMiniBadge,
-                            background: 'rgba(0, 217, 255, 0.16)',
-                            color: '#00d9ff'
-                          }}
-                        >
+                        <span style={styles.cyanMiniBadge}>
                           APP PERMISSIONS
                         </span>
                       </div>
@@ -8415,7 +8658,7 @@ export default function RymonConnect() {
                             ...styles.switchPill,
                             background: securityPolicy.allow_reseller_custom_apps
                               ? '#05df72'
-                              : 'rgba(30,36,50,0.8)'
+                              : 'rgba(255,255,255,0.12)'
                           }}
                         >
                           <div
@@ -8445,8 +8688,8 @@ export default function RymonConnect() {
                           style={{
                             ...styles.switchPill,
                             background: (securityPolicy.allow_admin_custom_apps ?? true)
-                              ? '#00d9ff'
-                              : 'rgba(30,36,50,0.8)'
+                              ? 'var(--accent-core)'
+                              : 'rgba(255,255,255,0.12)'
                           }}
                         >
                           <div
@@ -8729,7 +8972,7 @@ export default function RymonConnect() {
                           }
                           style={{
                             ...styles.switchPill,
-                            background: securityPolicy.apk_force_update ? '#00d9ff' : 'rgba(30,36,50,0.8)'
+                            background: securityPolicy.apk_force_update ? 'var(--accent-core)' : 'rgba(255,255,255,0.12)'
                           }}
                         >
                           <div
@@ -8866,7 +9109,7 @@ export default function RymonConnect() {
                   <div className="sg-management-card" style={styles.managementCard}>
                     <div style={styles.cardHeader}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                        <div style={{ ...styles.actionIconCircle, background: 'rgba(0, 217, 255, 0.15)', color: '#00d9ff' }}>
+                        <div style={{ ...styles.actionIconCircle, background: 'var(--accent-soft)', color: 'var(--accent-bright)' }}>
                           🎟️
                         </div>
                         <div>
@@ -8884,10 +9127,10 @@ export default function RymonConnect() {
                             onClick={() => setRefTargetRole('reseller')}
                             style={{
                               padding: '10px 8px',
-                              borderRadius: '8px',
-                              border: refTargetRole === 'reseller' ? '1.5px solid #00d9ff' : '1px solid rgba(255,255,255,0.08)',
-                              background: refTargetRole === 'reseller' ? 'rgba(0, 217, 255, 0.2)' : 'rgba(15, 23, 42, 0.6)',
-                              color: refTargetRole === 'reseller' ? '#00d9ff' : '#94a3b8',
+                              borderRadius: '10px',
+                              border: refTargetRole === 'reseller' ? '1.5px solid var(--accent-core)' : '1px solid rgba(255,255,255,0.1)',
+                              background: refTargetRole === 'reseller' ? 'var(--accent-soft)' : 'rgba(5, 3, 11, 0.7)',
+                              color: refTargetRole === 'reseller' ? 'var(--accent-bright)' : '#94a3b8',
                               fontWeight: 800,
                               fontSize: '11.5px',
                               cursor: 'pointer',
@@ -8903,9 +9146,9 @@ export default function RymonConnect() {
                               onClick={() => setRefTargetRole('admin')}
                               style={{
                                 padding: '10px 8px',
-                                borderRadius: '8px',
-                                border: refTargetRole === 'admin' ? '1.5px solid #05df72' : '1px solid rgba(255,255,255,0.08)',
-                                background: refTargetRole === 'admin' ? 'rgba(5, 223, 114, 0.2)' : 'rgba(15, 23, 42, 0.6)',
+                                borderRadius: '10px',
+                                border: refTargetRole === 'admin' ? '1.5px solid #05df72' : '1px solid rgba(255,255,255,0.1)',
+                                background: refTargetRole === 'admin' ? 'rgba(5, 223, 114, 0.2)' : 'rgba(5, 3, 11, 0.7)',
                                 color: refTargetRole === 'admin' ? '#05df72' : '#94a3b8',
                                 fontWeight: 800,
                                 fontSize: '11.5px',
@@ -8929,10 +9172,10 @@ export default function RymonConnect() {
                             onClick={() => setRefSubDays(30)}
                             style={{
                               padding: '10px 8px',
-                              borderRadius: '8px',
-                              border: refSubDays === 30 ? '1.5px solid #00d9ff' : '1px solid rgba(255,255,255,0.08)',
-                              background: refSubDays === 30 ? 'rgba(0, 217, 255, 0.2)' : 'rgba(15, 23, 42, 0.6)',
-                              color: refSubDays === 30 ? '#00d9ff' : '#94a3b8',
+                              borderRadius: '10px',
+                              border: refSubDays === 30 ? '1.5px solid var(--accent-core)' : '1px solid rgba(255,255,255,0.1)',
+                              background: refSubDays === 30 ? 'var(--accent-soft)' : 'rgba(5, 3, 11, 0.7)',
+                              color: refSubDays === 30 ? 'var(--accent-bright)' : '#94a3b8',
                               fontWeight: 800,
                               fontSize: '11.5px',
                               cursor: 'pointer',
@@ -8947,9 +9190,9 @@ export default function RymonConnect() {
                             onClick={() => setRefSubDays(60)}
                             style={{
                               padding: '10px 8px',
-                              borderRadius: '8px',
-                              border: refSubDays === 60 ? '1.5px solid #a855f7' : '1px solid rgba(255,255,255,0.08)',
-                              background: refSubDays === 60 ? 'rgba(168, 85, 247, 0.2)' : 'rgba(15, 23, 42, 0.6)',
+                              borderRadius: '10px',
+                              border: refSubDays === 60 ? '1.5px solid #a855f7' : '1px solid rgba(255,255,255,0.1)',
+                              background: refSubDays === 60 ? 'rgba(168, 85, 247, 0.2)' : 'rgba(5, 3, 11, 0.7)',
                               color: refSubDays === 60 ? '#c084fc' : '#94a3b8',
                               fontWeight: 800,
                               fontSize: '11.5px',
@@ -8977,7 +9220,7 @@ export default function RymonConnect() {
                           placeholder="e.g. 5000 (Credits to wallet upon signup)"
                           style={styles.keyInput}
                         />
-                        <div style={{ fontSize: '11px', color: isOwner ? '#fde047' : '#38bdf8', marginTop: '4px', fontWeight: 600 }}>
+                        <div style={{ fontSize: '11px', color: isOwner ? 'var(--accent-bright)' : 'var(--accent-core)', marginTop: '4px', fontWeight: 600 }}>
                           {isOwner
                             ? '👑 Owner Privilege: Starting balance is minted for FREE (₹0 deducted).'
                             : `💳 Admin Wallet Notice: ₹${((Number(refInitialBal) || 0) * refMaxUses).toLocaleString('en-IN')} will be deducted from your wallet (${refMaxUses} use × ₹${(Number(refInitialBal) || 0).toLocaleString('en-IN')}).`}
@@ -9097,9 +9340,9 @@ export default function RymonConnect() {
                                         fontSize: '11.5px',
                                         fontWeight: 700,
                                         cursor: 'pointer',
-                                        background: checked ? 'rgba(0, 217, 255, 0.16)' : 'rgba(255,255,255,0.04)',
-                                        border: checked ? '1px solid rgba(0, 217, 255, 0.45)' : '1px solid rgba(255,255,255,0.08)',
-                                        color: checked ? '#00d9ff' : '#94a3b8'
+                                        background: checked ? 'var(--accent-soft)' : 'rgba(255,255,255,0.04)',
+                                        border: checked ? '1px solid var(--accent-rim)' : '1px solid rgba(255,255,255,0.08)',
+                                        color: checked ? 'var(--accent-bright)' : '#94a3b8'
                                       }}
                                     >
                                       <input
@@ -9114,7 +9357,7 @@ export default function RymonConnect() {
                                             )
                                           }
                                         }}
-                                        style={{ accentColor: '#00d9ff' }}
+                                        style={{ accentColor: 'var(--accent-core)' }}
                                       />
                                       {app.icon || '🎮'} {app.name}
                                     </label>
@@ -9189,7 +9432,7 @@ export default function RymonConnect() {
                               <div key={`m_${ref.id}`} className="sg-mobile-key-card sg-spotlight-card">
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                                    <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#00d9ff', fontSize: '13.5px', wordBreak: 'break-all' }}>
+                                    <span className="sg-mono-num" style={{ fontFamily: 'var(--mono-font)', fontWeight: 800, color: 'var(--accent-bright)', fontSize: '13.5px', wordBreak: 'break-all' }}>
                                       {ref.code}
                                     </span>
                                     <button
@@ -9220,8 +9463,9 @@ export default function RymonConnect() {
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', marginTop: '4px' }}>
                                       <span style={{
                                         ...styles.planBadge,
-                                        background: isAdminRole ? 'rgba(5, 223, 114, 0.15)' : 'rgba(0, 217, 255, 0.15)',
-                                        color: isAdminRole ? '#05df72' : '#00d9ff'
+                                        background: isAdminRole ? 'rgba(5, 223, 114, 0.15)' : 'var(--accent-soft)',
+                                        borderColor: isAdminRole ? 'rgba(5, 223, 114, 0.35)' : 'var(--accent-rim)',
+                                        color: isAdminRole ? '#05df72' : 'var(--accent-bright)'
                                       }}>
                                         {ref.target_role.toUpperCase()}
                                       </span>
@@ -9230,9 +9474,9 @@ export default function RymonConnect() {
                                         fontWeight: 800,
                                         padding: '2px 6px',
                                         borderRadius: '6px',
-                                        background: is60d ? 'rgba(168, 85, 247, 0.2)' : 'rgba(0, 217, 255, 0.15)',
-                                        color: is60d ? '#c084fc' : '#38bdf8',
-                                        border: is60d ? '1px solid rgba(168, 85, 247, 0.4)' : '1px solid rgba(0, 217, 255, 0.3)'
+                                        background: is60d ? 'rgba(168, 85, 247, 0.2)' : 'var(--accent-soft)',
+                                        color: is60d ? '#c084fc' : 'var(--accent-bright)',
+                                        border: is60d ? '1px solid rgba(168, 85, 247, 0.4)' : '1px solid var(--accent-rim)'
                                       }}>
                                         {is60d ? '60D SUB' : '30D SUB'}
                                       </span>
@@ -9263,9 +9507,9 @@ export default function RymonConnect() {
                                       padding: '8px 12px',
                                       fontSize: '11.5px',
                                       fontWeight: 700,
-                                      background: 'rgba(0, 217, 255, 0.12)',
-                                      border: '1px solid rgba(0, 217, 255, 0.3)',
-                                      color: '#00d9ff'
+                                      background: 'var(--accent-soft)',
+                                      border: '1px solid var(--accent-rim)',
+                                      color: 'var(--accent-bright)'
                                     }}
                                   >
                                     {copiedRefCode === ref.code ? '✓ Copied Invite' : '📋 Copy Invite Code'}
@@ -9312,7 +9556,7 @@ export default function RymonConnect() {
                                 <tr key={ref.id} style={styles.tr}>
                                   <td style={styles.td}>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                      <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#00d9ff', fontSize: '13px' }}>
+                                      <span className="sg-mono-num" style={{ fontFamily: 'var(--mono-font)', fontWeight: 700, color: 'var(--accent-bright)', fontSize: '13px' }}>
                                         {ref.code}
                                       </span>
                                       <button
@@ -9328,8 +9572,9 @@ export default function RymonConnect() {
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                       <span style={{
                                         ...styles.planBadge,
-                                        background: ref.target_role === 'admin' ? 'rgba(5, 223, 114, 0.15)' : 'rgba(0, 217, 255, 0.15)',
-                                        color: ref.target_role === 'admin' ? '#05df72' : '#00d9ff'
+                                        background: ref.target_role === 'admin' ? 'rgba(5, 223, 114, 0.15)' : 'var(--accent-soft)',
+                                        borderColor: ref.target_role === 'admin' ? 'rgba(5, 223, 114, 0.35)' : 'var(--accent-rim)',
+                                        color: ref.target_role === 'admin' ? '#05df72' : 'var(--accent-bright)'
                                       }}>
                                         {ref.target_role.toUpperCase()}
                                       </span>
@@ -9338,9 +9583,9 @@ export default function RymonConnect() {
                                         fontWeight: 800,
                                         padding: '2px 6px',
                                         borderRadius: '6px',
-                                        background: ref.subscription_days === 60 ? 'rgba(168, 85, 247, 0.2)' : 'rgba(0, 217, 255, 0.15)',
-                                        color: ref.subscription_days === 60 ? '#c084fc' : '#38bdf8',
-                                        border: ref.subscription_days === 60 ? '1px solid rgba(168, 85, 247, 0.4)' : '1px solid rgba(0, 217, 255, 0.3)'
+                                        background: ref.subscription_days === 60 ? 'rgba(168, 85, 247, 0.2)' : 'var(--accent-soft)',
+                                        color: ref.subscription_days === 60 ? '#c084fc' : 'var(--accent-bright)',
+                                        border: ref.subscription_days === 60 ? '1px solid rgba(168, 85, 247, 0.4)' : '1px solid var(--accent-rim)'
                                       }}>
                                         {ref.subscription_days === 60 ? '60D SUB' : '30D SUB'}
                                       </span>
@@ -9393,8 +9638,8 @@ export default function RymonConnect() {
                         </div>
                     )}
 
-                    <div style={{ marginTop: '20px', padding: '12px 16px', background: 'rgba(0, 217, 255, 0.05)', border: '1px solid rgba(0, 217, 255, 0.15)', borderRadius: '10px', fontSize: '12px', color: '#94a3b8' }}>
-                      💡 <strong style={{ color: '#00d9ff' }}>How New Staff Onboard:</strong> Give this invite code to your reseller or admin. When they open this site, they click <strong>"Register with Invite Code"</strong> on the login screen, enter their own desired username, password, email, and the invite code. Their account is created immediately with a <strong>30-Day or 60-Day subscription</strong> and starting wallet balance!
+                    <div style={{ marginTop: '20px', padding: '12px 16px', background: 'var(--accent-soft)', border: '1px solid var(--accent-rim)', borderRadius: '10px', fontSize: '12px', color: 'var(--text-soft)' }}>
+                      💡 <strong style={{ color: 'var(--accent-bright)' }}>How New Staff Onboard:</strong> Give this invite code to your reseller or admin. When they open this site, they click <strong>"Register with Invite Code"</strong> on the login screen, enter their own desired username, password, email, and the invite code. Their account is created immediately with a <strong>30-Day or 60-Day subscription</strong> and starting wallet balance!
                     </div>
                   </div>
                 </div>
@@ -9939,10 +10184,10 @@ curl -X POST "https://greenvest.shop/connect" \\
                   </div>
 
                   {/* 1. Target Application Selector & Live Credentials Card */}
-                  <div className="sg-management-card" style={{ ...styles.managementCard, marginBottom: '24px', border: '1px solid rgba(0, 217, 255, 0.35)', background: 'linear-gradient(180deg, rgba(15, 23, 42, 0.8) 0%, rgba(7, 9, 14, 0.95) 100%)' }}>
+                  <div className="sg-management-card sg-spotlight-card" style={{ ...styles.managementCard, marginBottom: '24px', border: '1px solid var(--accent-rim)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px', borderBottom: '1px solid rgba(255, 255, 255, 0.08)', paddingBottom: '16px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                        <div style={{ ...styles.actionIconCircle, background: 'rgba(0, 217, 255, 0.2)', color: '#00d9ff', fontSize: '18px' }}>
+                        <div style={{ ...styles.actionIconCircle, background: 'var(--accent-soft)', color: 'var(--accent-bright)', fontSize: '18px' }}>
                           🔑
                         </div>
                         <div>
@@ -9953,7 +10198,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                       </div>
 
                       {/* App Switcher Buttons */}
-                      <div style={{ display: 'flex', gap: '8px', background: 'rgba(3, 7, 18, 0.7)', padding: '4px', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.1)', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', gap: '8px', background: 'rgba(5, 3, 11, 0.72)', padding: '5px', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.1)', flexWrap: 'wrap', alignItems: 'center' }}>
                         <button
                           type="button"
                           onClick={() => {
@@ -9986,8 +10231,8 @@ curl -X POST "https://greenvest.shop/connect" \\
                                 }}
                                 style={{
                                   ...styles.chipBtn,
-                                  background: isSelected ? 'linear-gradient(135deg, #00d9ff 0%, #0284c7 100%)' : 'transparent',
-                                  color: isSelected ? '#07090e' : '#cbd5e1',
+                                  background: isSelected ? 'linear-gradient(135deg, var(--accent-bright) 0%, var(--accent-core) 100%)' : 'transparent',
+                                  color: isSelected ? 'var(--btn-ink)' : '#cbd5e1',
                                   border: 'none',
                                   fontWeight: 800,
                                   padding: '6px 14px'
@@ -10022,7 +10267,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                     {isOwner && connectSelectedApp.toLowerCase() !== 'free fire max' && connectSelectedApp !== 'Custom' && (
                       <div style={{ marginTop: '12px', display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '8px' }}>
                         <span style={{ fontSize: '12px', color: '#94a3b8' }}>
-                          Target Application: <strong style={{ color: '#00d9ff' }}>{connectSelectedApp}</strong>
+                          Target Application: <strong style={{ color: 'var(--accent-bright)' }}>{connectSelectedApp}</strong>
                         </span>
                         <button
                           type="button"
@@ -10073,8 +10318,8 @@ curl -X POST "https://greenvest.shop/connect" \\
 
                     {/* Custom App Name Input Row (Shown when Custom is selected) */}
                     {connectSelectedApp === 'Custom' && (
-                      <div style={{ marginTop: '16px', padding: '14px 18px', background: 'rgba(0, 217, 255, 0.08)', borderRadius: '10px', border: '1px solid rgba(0, 217, 255, 0.3)', display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
-                        <div style={{ fontSize: '12px', fontWeight: 800, color: '#00d9ff', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                      <div style={{ marginTop: '16px', padding: '14px 18px', background: 'var(--accent-soft)', borderRadius: '12px', border: '1px solid var(--accent-rim)', display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+                        <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-bright)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                           CUSTOM APP NAME:
                         </div>
                         <input
@@ -10087,8 +10332,8 @@ curl -X POST "https://greenvest.shop/connect" \\
                             flex: 1,
                             minWidth: 0,
                             width: '100%',
-                            background: '#04060a',
-                            border: '1px solid #00d9ff',
+                            background: 'rgba(5, 3, 11, 0.85)',
+                            border: '1px solid var(--accent-core)',
                             color: '#f8fafc',
                             fontWeight: 700
                           }}
@@ -10128,8 +10373,9 @@ curl -X POST "https://greenvest.shop/connect" \\
                           }}
                           style={{
                             ...styles.chipBtn,
-                            background: '#00d9ff',
-                            color: '#07090e',
+                            background: 'linear-gradient(135deg, var(--accent-bright) 0%, var(--accent-core) 100%)',
+                            color: 'var(--btn-ink)',
+                            border: '1px solid var(--accent-rim)',
                             fontWeight: 800,
                             padding: '6px 14px',
                             whiteSpace: 'nowrap',
@@ -10157,8 +10403,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                           </span>
                           <button
                             onClick={() => {
-                              navigator.clipboard.writeText(effectiveConnectAppName);
-                              showToast('Copied App Name');
+                              void copyWithFeedback(effectiveConnectAppName, 'Copied App Name')
                             }}
                             style={styles.miniCopyBtn}
                             title="Copy Name"
@@ -10169,18 +10414,17 @@ curl -X POST "https://greenvest.shop/connect" \\
                       </div>
 
                       {/* Owner ID */}
-                      <div style={{ background: 'rgba(7, 9, 14, 0.85)', padding: '12px 14px', borderRadius: '8px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
+                      <div style={{ background: 'rgba(5, 3, 11, 0.78)', padding: '12px 14px', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.09)' }}>
                         <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 800, textTransform: 'uppercase' }}>
                           OWNER ID (<code>ownerid</code>)
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' }}>
-                          <span style={{ fontFamily: 'monospace', fontSize: '13px', color: '#00d9ff', fontWeight: 700 }}>
+                          <span className="sg-mono-num" style={{ fontFamily: 'var(--mono-font)', fontSize: '13px', color: 'var(--accent-bright)', fontWeight: 700 }}>
                             "{ownerUsername}"
                           </span>
                           <button
                             onClick={() => {
-                              navigator.clipboard.writeText(ownerUsername);
-                              showToast('Copied Owner ID');
+                              void copyWithFeedback(ownerUsername, 'Copied Owner ID')
                             }}
                             style={styles.miniCopyBtn}
                             title="Copy Owner ID"
@@ -10191,18 +10435,17 @@ curl -X POST "https://greenvest.shop/connect" \\
                       </div>
 
                       {/* App Secret */}
-                      <div style={{ background: 'rgba(7, 9, 14, 0.85)', padding: '12px 14px', borderRadius: '8px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
+                      <div style={{ background: 'rgba(5, 3, 11, 0.78)', padding: '12px 14px', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.09)' }}>
                         <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 800, textTransform: 'uppercase' }}>
                           APP SECRET (<code>secret</code>)
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' }}>
-                          <span style={{ fontFamily: 'monospace', fontSize: '12px', color: '#ffb700', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '140px' }} title={currentSecret}>
+                          <span style={{ fontFamily: 'var(--mono-font)', fontSize: '12px', color: '#ffb700', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '140px' }} title={currentSecret}>
                             {currentSecret.substring(0, 16)}...
                           </span>
                           <button
                             onClick={() => {
-                              navigator.clipboard.writeText(currentSecret);
-                              showToast('Copied App Secret');
+                              void copyWithFeedback(currentSecret, 'Copied App Secret')
                             }}
                             style={styles.miniCopyBtn}
                             title="Copy Secret"
@@ -10213,7 +10456,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                       </div>
 
                       {/* Version & Gateway */}
-                      <div style={{ background: 'rgba(7, 9, 14, 0.85)', padding: '12px 14px', borderRadius: '8px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
+                      <div style={{ background: 'rgba(5, 3, 11, 0.78)', padding: '12px 14px', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.09)' }}>
                         <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 800, textTransform: 'uppercase' }}>
                           VERSION &amp; GATEWAY
                         </div>
@@ -10223,8 +10466,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                           </span>
                           <button
                             onClick={() => {
-                              navigator.clipboard.writeText('https://greenvest.shop/connect');
-                              showToast('Copied Gateway URL');
+                              void copyWithFeedback('https://greenvest.shop/connect', 'Copied Gateway URL')
                             }}
                             style={styles.miniCopyBtn}
                             title="Copy Gateway URL"
@@ -10245,9 +10487,8 @@ curl -X POST "https://greenvest.shop/connect" \\
                       </div>
                       <button
                         onClick={() => {
-                          const code = `KeyAuth::Api(\n    "${effectiveConnectAppName}",\n    "${ownerUsername}",\n    "${currentSecret}",\n    "${effectiveAppVersion}"\n);`;
-                          navigator.clipboard.writeText(code);
-                          showToast('Copied KeyAuth::Api(...) Initialization Code!');
+                          const code = `KeyAuth::Api(\n    "${effectiveConnectAppName}",\n    "${ownerUsername}",\n    "${currentSecret}",\n    "${effectiveAppVersion}"\n);`
+                          void copyWithFeedback(code, 'Copied KeyAuth::Api(...) Initialization Code!')
                         }}
                         style={{
                           ...styles.chipBtn,
@@ -10290,17 +10531,17 @@ curl -X POST "https://greenvest.shop/connect" \\
                     </div>
 
                     {/* Custom Application Card */}
-                    <div style={{
+                    <div className="sg-card-box sg-spotlight-card" style={{
                       padding: '16px 20px',
-                      borderRadius: '12px',
-                      background: effectiveConnectAppName.toLowerCase() !== 'free fire max' ? 'rgba(0, 217, 255, 0.08)' : 'rgba(15, 23, 42, 0.6)',
-                      border: effectiveConnectAppName.toLowerCase() !== 'free fire max' ? '1px solid rgba(0, 217, 255, 0.4)' : '1px solid rgba(255, 255, 255, 0.08)'
+                      borderRadius: '14px',
+                      background: effectiveConnectAppName.toLowerCase() !== 'free fire max' ? 'var(--accent-soft)' : 'var(--glass-bg)',
+                      border: effectiveConnectAppName.toLowerCase() !== 'free fire max' ? '1px solid var(--accent-rim)' : '1px solid rgba(255, 255, 255, 0.1)'
                     }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-                        <div style={{ fontSize: '14px', fontWeight: 800, color: '#00d9ff', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
+                        <div style={{ fontSize: '14px', fontWeight: 800, color: 'var(--accent-bright)', display: 'flex', alignItems: 'center', gap: '8px' }}>
                           ⚙️ Custom Application Mode ({effectiveConnectAppName})
                         </div>
-                        <span style={{ fontSize: '10.5px', background: 'rgba(0, 217, 255, 0.15)', color: '#00d9ff', padding: '2px 8px', borderRadius: '4px', fontWeight: 700 }}>
+                        <span style={{ fontSize: '10.5px', background: 'var(--accent-soft)', border: '1px solid var(--accent-rim)', color: 'var(--accent-bright)', padding: '2px 8px', borderRadius: '6px', fontWeight: 700 }}>
                           PURE KEYAUTH ONLY
                         </span>
                       </div>
@@ -10340,9 +10581,9 @@ curl -X POST "https://greenvest.shop/connect" \\
                             onClick={() => setCodeSnippetTab('cpp')}
                             style={{
                               ...styles.chipBtn,
-                              background: codeSnippetTab === 'cpp' ? 'rgba(0, 217, 255, 0.2)' : 'rgba(15, 23, 42, 0.6)',
-                              color: codeSnippetTab === 'cpp' ? '#00d9ff' : '#94a3b8',
-                              border: codeSnippetTab === 'cpp' ? '1px solid #00d9ff' : '1px solid rgba(255, 255, 255, 0.08)',
+                              background: codeSnippetTab === 'cpp' ? 'var(--accent-soft)' : 'rgba(5, 3, 11, 0.65)',
+                              color: codeSnippetTab === 'cpp' ? 'var(--accent-bright)' : '#94a3b8',
+                              border: codeSnippetTab === 'cpp' ? '1px solid var(--accent-rim)' : '1px solid rgba(255, 255, 255, 0.08)',
                               fontWeight: 700
                             }}
                           >
@@ -10353,7 +10594,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                             onClick={() => setCodeSnippetTab('csharp')}
                             style={{
                               ...styles.chipBtn,
-                              background: codeSnippetTab === 'csharp' ? 'rgba(56, 189, 248, 0.2)' : 'rgba(15, 23, 42, 0.6)',
+                              background: codeSnippetTab === 'csharp' ? 'rgba(56, 189, 248, 0.2)' : 'rgba(5, 3, 11, 0.65)',
                               color: codeSnippetTab === 'csharp' ? '#38bdf8' : '#94a3b8',
                               border: codeSnippetTab === 'csharp' ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.08)',
                               fontWeight: 700
@@ -10367,7 +10608,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                             onClick={() => setCodeSnippetTab('java')}
                             style={{
                               ...styles.chipBtn,
-                              background: codeSnippetTab === 'java' ? 'rgba(5, 223, 114, 0.2)' : 'rgba(15, 23, 42, 0.6)',
+                              background: codeSnippetTab === 'java' ? 'rgba(5, 223, 114, 0.2)' : 'rgba(5, 3, 11, 0.65)',
                               color: codeSnippetTab === 'java' ? '#05df72' : '#94a3b8',
                               border: codeSnippetTab === 'java' ? '1px solid #05df72' : '1px solid rgba(255, 255, 255, 0.08)',
                               fontWeight: 700
@@ -10380,7 +10621,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                             onClick={() => setCodeSnippetTab('python')}
                             style={{
                               ...styles.chipBtn,
-                              background: codeSnippetTab === 'python' ? 'rgba(168, 85, 247, 0.2)' : 'rgba(15, 23, 42, 0.6)',
+                              background: codeSnippetTab === 'python' ? 'rgba(168, 85, 247, 0.2)' : 'rgba(5, 3, 11, 0.65)',
                               color: codeSnippetTab === 'python' ? '#c084fc' : '#94a3b8',
                               border: codeSnippetTab === 'python' ? '1px solid #c084fc' : '1px solid rgba(255, 255, 255, 0.08)',
                               fontWeight: 700
@@ -10393,7 +10634,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                             onClick={() => setCodeSnippetTab('curl')}
                             style={{
                               ...styles.chipBtn,
-                              background: codeSnippetTab === 'curl' ? 'rgba(255, 183, 0, 0.2)' : 'rgba(15, 23, 42, 0.6)',
+                              background: codeSnippetTab === 'curl' ? 'rgba(255, 183, 0, 0.2)' : 'rgba(5, 3, 11, 0.65)',
                               color: codeSnippetTab === 'curl' ? '#ffb700' : '#94a3b8',
                               border: codeSnippetTab === 'curl' ? '1px solid #ffb700' : '1px solid rgba(255, 255, 255, 0.08)',
                               fontWeight: 700
@@ -10407,22 +10648,21 @@ curl -X POST "https://greenvest.shop/connect" \\
                         <div style={{ marginTop: '12px', position: 'relative' }}>
                           <button
                             onClick={() => {
-                              let textToCopy = cppSnippet;
-                              if (codeSnippetTab === 'csharp') textToCopy = csharpSnippet;
-                              else if (codeSnippetTab === 'java') textToCopy = javaSnippet;
-                              else if (codeSnippetTab === 'python') textToCopy = pythonSnippet;
-                              else if (codeSnippetTab === 'curl') textToCopy = curlSnippet;
-                              navigator.clipboard.writeText(textToCopy);
-                              showToast(`Copied ${codeSnippetTab.toUpperCase()} KeyAuth Code`);
+                              let textToCopy = cppSnippet
+                              if (codeSnippetTab === 'csharp') textToCopy = csharpSnippet
+                              else if (codeSnippetTab === 'java') textToCopy = javaSnippet
+                              else if (codeSnippetTab === 'python') textToCopy = pythonSnippet
+                              else if (codeSnippetTab === 'curl') textToCopy = curlSnippet
+                              void copyWithFeedback(textToCopy, `Copied ${codeSnippetTab.toUpperCase()} KeyAuth Code`)
                             }}
                             style={{
                               position: 'absolute',
                               top: '10px',
                               right: '10px',
-                              background: 'rgba(15, 23, 42, 0.9)',
-                              border: '1px solid rgba(0, 217, 255, 0.4)',
-                              borderRadius: '6px',
-                              color: '#00d9ff',
+                              background: 'rgba(11, 8, 19, 0.92)',
+                              border: '1px solid var(--accent-rim)',
+                              borderRadius: '8px',
+                              color: 'var(--accent-bright)',
                               fontSize: '11px',
                               padding: '5px 12px',
                               cursor: 'pointer',
@@ -10476,9 +10716,9 @@ curl -X POST "https://greenvest.shop/connect" \\
 
                         <div style={{ marginTop: '20px' }}>
                           {/* Active App Target Indicator */}
-                          <div style={{ padding: '8px 12px', background: 'rgba(0, 217, 255, 0.08)', borderRadius: '8px', border: '1px solid rgba(0, 217, 255, 0.25)', marginBottom: '14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <span style={{ fontSize: '11px', color: '#64748b', fontWeight: 800 }}>TARGET APP:</span>
-                            <span style={{ fontFamily: 'monospace', fontSize: '12px', color: '#00d9ff', fontWeight: 700 }}>
+                          <div style={{ padding: '9px 12px', background: 'var(--accent-soft)', borderRadius: '10px', border: '1px solid var(--accent-rim)', marginBottom: '14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span style={{ fontSize: '11px', color: '#94a3b8', fontWeight: 800 }}>TARGET APP:</span>
+                            <span className="sg-mono-num" style={{ fontFamily: 'var(--mono-font)', fontSize: '12px', color: 'var(--accent-bright)', fontWeight: 700 }}>
                               {effectiveConnectAppName}
                             </span>
                           </div>
@@ -10544,12 +10784,11 @@ curl -X POST "https://greenvest.shop/connect" \\
                               type="button"
                               onClick={() => handleTestConnectApi(false)}
                               disabled={testConnectLoading}
+                              className="sg-cta-glow"
                               style={{
                                 ...styles.submitBtn,
                                 flex: 1,
                                 minWidth: '200px',
-                                background: 'linear-gradient(135deg, #05df72 0%, #047857 100%)',
-                                color: '#07090e',
                                 fontWeight: 800
                               }}
                             >
@@ -10563,9 +10802,9 @@ curl -X POST "https://greenvest.shop/connect" \\
                                 ...styles.chipBtn,
                                 padding: '10px 14px',
                                 borderRadius: '10px',
-                                background: 'rgba(0, 217, 255, 0.14)',
-                                border: '1px solid rgba(0, 217, 255, 0.45)',
-                                color: '#00d9ff',
+                                background: 'var(--accent-soft)',
+                                border: '1px solid var(--accent-rim)',
+                                color: 'var(--accent-bright)',
                                 fontWeight: 800,
                                 fontSize: '11.5px',
                                 cursor: 'pointer'
@@ -10582,13 +10821,13 @@ curl -X POST "https://greenvest.shop/connect" \\
                               LIVE KEYAUTH RESPONSE TERMINAL:
                             </div>
                             <div style={{
-                              background: '#04060a',
-                              border: '1px solid rgba(0, 217, 255, 0.3)',
-                              borderRadius: '8px',
+                              background: 'rgba(5, 3, 11, 0.88)',
+                              border: '1px solid var(--accent-rim)',
+                              borderRadius: '12px',
                               padding: '14px',
-                              fontFamily: 'Consolas, monospace',
+                              fontFamily: 'var(--mono-font)',
                               fontSize: '11.5px',
-                              color: '#00d9ff',
+                              color: 'var(--accent-bright)',
                               minHeight: '140px',
                               maxHeight: '260px',
                               overflowY: 'auto',
@@ -10601,7 +10840,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                       </div>
 
                       {/* Protocol Contract Card */}
-                      <div style={{ padding: '16px 18px', background: 'rgba(15, 23, 42, 0.6)', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.08)', fontSize: '12px' }}>
+                      <div className="sg-card-box" style={{ padding: '16px 18px', background: 'var(--glass-bg)', borderRadius: '14px', border: '1px solid rgba(255, 255, 255, 0.1)', fontSize: '12px' }}>
                         <div style={{ color: '#f8fafc', fontWeight: 700, marginBottom: '8px', fontSize: '13px' }}>
                           📋 Gateway Request &amp; Response Contract
                         </div>
@@ -10634,11 +10873,11 @@ curl -X POST "https://greenvest.shop/connect" \\
 
                 {/* Metrics Grid */}
                 <div className="sg-stat-grid sg-apps-stat-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '24px' }}>
-                  <div className="sg-management-card" style={{ ...styles.managementCard, padding: '16px 20px' }}>
+                  <div className="sg-management-card sg-spotlight-card" style={{ ...styles.managementCard, padding: '16px 20px' }}>
                     <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                       TOTAL APPLICATIONS
                     </div>
-                    <div style={{ fontSize: '26px', fontWeight: 900, color: '#00d9ff', marginTop: '6px' }}>
+                    <div className="sg-mono-num" style={{ fontSize: '26px', fontWeight: 900, color: 'var(--accent-bright)', marginTop: '6px' }}>
                       {registeredApps.length}
                     </div>
                     <div style={{ fontSize: '11.5px', color: '#94a3b8', marginTop: '4px' }}>
@@ -10646,11 +10885,11 @@ curl -X POST "https://greenvest.shop/connect" \\
                     </div>
                   </div>
 
-                  <div className="sg-management-card" style={{ ...styles.managementCard, padding: '16px 20px' }}>
+                  <div className="sg-management-card sg-spotlight-card" style={{ ...styles.managementCard, padding: '16px 20px' }}>
                     <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                       ACTIVE LICENSES
                     </div>
-                    <div style={{ fontSize: '26px', fontWeight: 900, color: '#05df72', marginTop: '6px' }}>
+                    <div className="sg-mono-num" style={{ fontSize: '26px', fontWeight: 900, color: '#05df72', marginTop: '6px' }}>
                       {stats.active}
                     </div>
                     <div style={{ fontSize: '11.5px', color: '#94a3b8', marginTop: '4px' }}>
@@ -10658,11 +10897,11 @@ curl -X POST "https://greenvest.shop/connect" \\
                     </div>
                   </div>
 
-                  <div className="sg-management-card" style={{ ...styles.managementCard, padding: '16px 20px' }}>
+                  <div className="sg-management-card sg-spotlight-card" style={{ ...styles.managementCard, padding: '16px 20px' }}>
                     <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                       DEVICE HWID PAIRINGS
                     </div>
-                    <div style={{ fontSize: '26px', fontWeight: 900, color: '#fde047', marginTop: '6px' }}>
+                    <div className="sg-mono-num" style={{ fontSize: '26px', fontWeight: 900, color: 'var(--accent-core)', marginTop: '6px' }}>
                       {stats.hwidBound}
                     </div>
                     <div style={{ fontSize: '11.5px', color: '#94a3b8', marginTop: '4px' }}>
@@ -10670,20 +10909,19 @@ curl -X POST "https://greenvest.shop/connect" \\
                     </div>
                   </div>
 
-                  <div className="sg-management-card" style={{ ...styles.managementCard, padding: '16px 20px' }}>
+                  <div className="sg-management-card sg-spotlight-card" style={{ ...styles.managementCard, padding: '16px 20px' }}>
                     <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                       API GATEWAY
                     </div>
-                    <div style={{ fontSize: '13px', fontWeight: 800, color: '#00d9ff', marginTop: '8px', wordBreak: 'break-all' }}>
+                    <div className="sg-mono-num" style={{ fontSize: '13px', fontWeight: 800, color: 'var(--accent-bright)', marginTop: '8px', wordBreak: 'break-all' }}>
                       greenvest.shop/connect
                     </div>
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard.writeText('https://greenvest.shop/connect')
-                        showToast('Copied https://greenvest.shop/connect to clipboard!')
+                        void copyWithFeedback('https://greenvest.shop/connect', 'Copied https://greenvest.shop/connect to clipboard!')
                       }}
-                      style={{ ...styles.chipBtn, fontSize: '11px', marginTop: '8px', padding: '4px 10px', width: 'fit-content' }}
+                      style={{ ...styles.chipBtn, fontSize: '11px', marginTop: '8px', padding: '4px 10px', width: 'fit-content', minHeight: '30px' }}
                     >
                       Copy Endpoint
                     </button>
@@ -10881,14 +11119,15 @@ curl -X POST "https://greenvest.shop/connect" \\
                                         handleSelectTab('generate')
                                       }}
                                       style={{
-                                        padding: '6px 14px',
-                                        borderRadius: '7px',
+                                        padding: '7px 14px',
+                                        borderRadius: '9px',
                                         fontSize: '11.5px',
-                                        fontWeight: 700,
+                                        fontWeight: 800,
                                         cursor: 'pointer',
-                                        background: 'linear-gradient(180deg, #fbbf24 0%, #d97706 100%)',
-                                        color: '#07090e',
-                                        border: '1px solid rgba(254, 243, 199, 0.3)',
+                                        background: 'linear-gradient(135deg, var(--accent-bright) 0%, var(--accent-core) 100%)',
+                                        color: 'var(--btn-ink)',
+                                        border: '1px solid var(--accent-rim)',
+                                        boxShadow: '0 6px 18px -6px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.42)',
                                         display: 'flex',
                                         alignItems: 'center',
                                         gap: '5px'
@@ -11076,10 +11315,10 @@ curl -X POST "https://greenvest.shop/connect" \\
                                   inert={!isFlipped}
                                   style={{
                                     padding: '16px 18px',
-                                    background: '#090d14',
-                                    border: '1px solid rgba(245, 158, 11, 0.3)',
-                                    boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
-                                    borderRadius: '12px',
+                                    background: 'rgba(9, 7, 16, 0.96)',
+                                    border: '1px solid var(--accent-rim)',
+                                    boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+                                    borderRadius: '14px',
                                     display: 'flex',
                                     flexDirection: 'column',
                                     justifyContent: 'space-between',
@@ -11088,7 +11327,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                                 >
                                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                                     <div>
-                                      <div style={{ fontSize: '10.5px', fontWeight: 700, letterSpacing: '0.08em', color: '#fbbf24', textTransform: 'uppercase' }}>
+                                      <div style={{ fontSize: '10.5px', fontWeight: 700, letterSpacing: '0.08em', color: 'var(--accent-bright)', textTransform: 'uppercase' }}>
                                         Application Credentials · {app.name}
                                       </div>
                                       <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '2px', fontVariantNumeric: 'tabular-nums' }}>
@@ -11138,7 +11377,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                                             onClick={() => {
                                               void copyWithFeedback(appSecret, `Copied secret for ${app.name}`)
                                             }}
-                                            style={{ ...styles.chipBtn, minHeight: '28px', padding: '3px 9px', color: '#fbbf24', flexShrink: 0 }}
+                                            style={{ ...styles.chipBtn, minHeight: '28px', padding: '3px 9px', color: 'var(--accent-bright)', borderColor: 'var(--accent-rim)', flexShrink: 0 }}
                                           >
                                             Copy
                                           </button>
@@ -11146,7 +11385,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                                       </div>
                                     </div>
 
-                                    <div style={{ padding: '10px 12px', borderRadius: '8px', background: '#06080c', border: '1px solid rgba(255, 255, 255, 0.08)', minWidth: 0 }}>
+                                    <div style={{ padding: '10px 12px', borderRadius: '8px', background: 'rgba(5, 3, 11, 0.8)', border: '1px solid rgba(255, 255, 255, 0.08)', minWidth: 0 }}>
                                       <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', marginBottom: '4px' }}>
                                         Edge Gateway Endpoint
                                       </div>
@@ -11179,13 +11418,13 @@ curl -X POST "https://greenvest.shop/connect" \\
                                           }}
                                           style={{
                                             padding: '6px 12px',
-                                            borderRadius: '7px',
+                                            borderRadius: '8px',
                                             fontSize: '11.5px',
                                             fontWeight: 600,
                                             cursor: 'pointer',
-                                            background: 'rgba(245, 158, 11, 0.14)',
-                                            border: '1px solid rgba(245, 158, 11, 0.35)',
-                                            color: '#fbbf24'
+                                            background: 'var(--accent-soft)',
+                                            border: '1px solid var(--accent-rim)',
+                                            color: 'var(--accent-bright)'
                                           }}
                                         >
                                           Copy Edge Check cURL
@@ -11345,11 +11584,12 @@ curl -X POST "https://greenvest.shop/connect" \\
                                 onClick={() => setNewAppIcon(emoji)}
                                 style={{
                                   padding: '8px 12px',
-                                  borderRadius: '8px',
+                                  borderRadius: '10px',
                                   fontSize: '18px',
                                   cursor: 'pointer',
-                                  background: newAppIcon === emoji ? 'rgba(0, 217, 255, 0.25)' : 'rgba(15, 23, 42, 0.7)',
-                                  border: newAppIcon === emoji ? '1px solid #00d9ff' : '1px solid rgba(51, 65, 85, 0.6)'
+                                  background: newAppIcon === emoji ? 'var(--accent-soft)' : 'rgba(5, 3, 11, 0.72)',
+                                  border: newAppIcon === emoji ? '1px solid var(--accent-core)' : '1px solid rgba(255, 255, 255, 0.1)',
+                                  boxShadow: newAppIcon === emoji ? '0 4px 14px -4px var(--accent-glow)' : 'none'
                                 }}
                               >
                                 {emoji}
@@ -11384,13 +11624,13 @@ curl -X POST "https://greenvest.shop/connect" \\
                         <button
                           type="submit"
                           disabled={appsLoading}
+                          className="sg-cta-glow"
                           style={{
-                            ...styles.primaryActionBtn,
-                            background: 'linear-gradient(135deg, #05df72 0%, #047857 100%)',
-                            color: '#07090e',
+                            ...styles.submitBtn,
+                            marginTop: '4px',
                             fontWeight: 800,
                             padding: '12px 20px',
-                            cursor: 'pointer'
+                            cursor: appsLoading ? 'not-allowed' : 'pointer'
                           }}
                         >
                           {appsLoading ? 'REGISTERING IN RYMON CLOUD...' : '➕ Register Application to Ecosystem'}
@@ -11444,13 +11684,13 @@ curl -X POST "https://greenvest.shop/connect" \\
                             onClick={() => setSnippetLanguage(lang)}
                             style={{
                               padding: '6px 14px',
-                              borderRadius: '8px',
+                              borderRadius: '9px',
                               fontSize: '11.5px',
                               fontWeight: 800,
                               cursor: 'pointer',
-                              background: snippetLanguage === lang ? 'rgba(0, 217, 255, 0.2)' : 'rgba(15, 23, 42, 0.8)',
-                              border: snippetLanguage === lang ? '1px solid #00d9ff' : '1px solid rgba(51, 65, 85, 0.6)',
-                              color: snippetLanguage === lang ? '#00d9ff' : '#94a3b8'
+                              background: snippetLanguage === lang ? 'var(--accent-soft)' : 'rgba(5, 3, 11, 0.72)',
+                              border: snippetLanguage === lang ? '1px solid var(--accent-rim)' : '1px solid rgba(255, 255, 255, 0.1)',
+                              color: snippetLanguage === lang ? 'var(--accent-bright)' : '#94a3b8'
                             }}
                           >
                             {lang.toUpperCase()}
@@ -11603,8 +11843,7 @@ else:
                           <button
                             type="button"
                             onClick={() => {
-                              navigator.clipboard.writeText(activeSnippetCode)
-                              showToast(`Copied ${snippetLanguage.toUpperCase()} snippet for ${targetAppName}!`)
+                              void copyWithFeedback(activeSnippetCode, `Copied ${snippetLanguage.toUpperCase()} snippet for ${targetAppName}!`)
                             }}
                             style={{ ...styles.chipBtn, fontSize: '11px', padding: '4px 12px' }}
                           >
@@ -11615,12 +11854,12 @@ else:
                         <pre style={{
                           margin: 0,
                           padding: '16px',
-                          background: '#04060a',
-                          border: '1px solid rgba(0, 217, 255, 0.25)',
-                          borderRadius: '8px',
-                          fontFamily: 'Consolas, monospace',
+                          background: 'rgba(5, 3, 11, 0.88)',
+                          border: '1px solid var(--accent-rim)',
+                          borderRadius: '12px',
+                          fontFamily: 'var(--mono-font)',
                           fontSize: '12px',
-                          color: '#00d9ff',
+                          color: 'var(--accent-bright)',
                           overflowX: 'auto',
                           lineHeight: '1.6'
                         }}>
@@ -11695,9 +11934,9 @@ else:
                             flexWrap: 'wrap',
                             gap: '8px',
                             padding: '12px 14px',
-                            background: '#07090e',
-                            borderRadius: '10px',
-                            border: '1px solid rgba(255, 255, 255, 0.1)'
+                            background: 'rgba(5, 3, 11, 0.78)',
+                            borderRadius: '12px',
+                            border: '1px solid rgba(255, 255, 255, 0.11)'
                           }}>
                             <code style={{ fontSize: '14px', color: 'var(--accent-bright)', fontFamily: 'var(--mono-font)', fontVariantNumeric: 'tabular-nums', fontWeight: 800, letterSpacing: '1px', wordBreak: 'break-all' }}>
                               {currentKey || 'NO-KEY-LOADED'}
@@ -11706,8 +11945,7 @@ else:
                               type="button"
                               onClick={() => {
                                 if (currentKey) {
-                                  navigator.clipboard.writeText(currentKey)
-                                  showToast('📋 License key copied to clipboard!')
+                                  void copyWithFeedback(currentKey, '📋 License key copied to clipboard!')
                                 }
                               }}
                               style={{
@@ -11727,15 +11965,15 @@ else:
                         </div>
 
                         <div className="sg-kv-grid-2col" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                          <div style={{ padding: '12px', background: '#07090e', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.06)' }}>
+                          <div style={{ padding: '12px', background: 'rgba(5, 3, 11, 0.72)', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
                             <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Plan Duration</div>
                             <div style={{ fontSize: '13.5px', color: '#f8fafc', fontWeight: 800, marginTop: '4px' }}>
                               {(targetLic?.plan_duration || '30 Days').replace(' [VIP]', '').replace('[VIP]', '')}
                             </div>
                           </div>
-                          <div style={{ padding: '12px', background: '#07090e', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.06)' }}>
+                          <div style={{ padding: '12px', background: 'rgba(5, 3, 11, 0.72)', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
                             <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Time Remaining</div>
-                            <div style={{ fontSize: '13.5px', color: isActive ? '#05df72' : '#94a3b8', fontWeight: 800, marginTop: '4px' }}>
+                            <div className="sg-mono-num" style={{ fontSize: '13.5px', color: isActive ? '#05df72' : '#94a3b8', fontWeight: 800, marginTop: '4px' }}>
                               <ExpiryCountdownValue
                                 expiryDate={expiryDate}
                                 isWaiting={Boolean(!expiryDate && (targetLic?.status === 'WAITING' || keysList[0]?.status === 'WAITING'))}
@@ -11747,13 +11985,13 @@ else:
                         </div>
 
                         <div className="sg-form-grid-2col" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                          <div style={{ padding: '12px', background: '#07090e', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.06)' }}>
+                          <div style={{ padding: '12px', background: 'rgba(5, 3, 11, 0.72)', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
                             <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Expires At</div>
-                            <div style={{ fontSize: '12px', color: '#f8fafc', fontWeight: 700, marginTop: '4px' }}>
+                            <div className="sg-mono-num" style={{ fontSize: '12px', color: '#f8fafc', fontWeight: 700, marginTop: '4px' }}>
                               {targetLic?.expires_at ? new Date(targetLic.expires_at).toLocaleString() : 'Not activated yet'}
                             </div>
                           </div>
-                          <div style={{ padding: '12px', background: '#07090e', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.06)' }}>
+                          <div style={{ padding: '12px', background: 'rgba(5, 3, 11, 0.72)', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
                             <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Application</div>
                             <div style={{ fontSize: '12px', color: 'var(--accent-bright)', fontWeight: 800, marginTop: '4px' }}>
                               {targetLic?.game || 'Universal Client'}
@@ -11777,7 +12015,7 @@ else:
                           </div>
                           <div style={{
                             padding: '12px 14px',
-                            background: '#07090e',
+                            background: 'rgba(5, 3, 11, 0.78)',
                             borderRadius: '10px',
                             border: '1px solid rgba(255, 255, 255, 0.1)',
                             wordBreak: 'break-all'
@@ -11802,9 +12040,9 @@ else:
                           className="sg-flex-wrap-mobile"
                           style={{
                             padding: '12px 14px',
-                            background: 'rgba(0, 217, 255, 0.05)',
-                            borderRadius: '10px',
-                            border: '1px solid rgba(0, 217, 255, 0.2)',
+                            background: 'var(--accent-soft)',
+                            borderRadius: '12px',
+                            border: '1px solid var(--accent-rim)',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'space-between',
@@ -11816,7 +12054,7 @@ else:
                             <div style={{ fontSize: '12px', fontWeight: 800, color: '#f8fafc' }}>
                               Reset Hardware Binding
                             </div>
-                            <div style={{ fontSize: '11px', color: '#64748b' }}>
+                            <div style={{ fontSize: '11px', color: '#94a3b8' }}>
                               Daily Limit: {clientLimit > 0 ? `${clientLimit} reset/day` : 'Admin Only'}
                             </div>
                           </div>
@@ -11824,14 +12062,17 @@ else:
                             type="button"
                             disabled={selfResetBusy || !currentKey}
                             onClick={() => handleCustomerSelfResetHwid(currentKey)}
+                            className="sg-cta-glow"
                             style={{
-                              padding: '8px 14px',
-                              borderRadius: '8px',
-                              background: selfResetBusy ? '#334155' : 'linear-gradient(135deg, #00d9ff 0%, #0077b6 100%)',
-                              border: 'none',
-                              color: '#07090e',
+                              padding: '9px 16px',
+                              minHeight: '38px',
+                              borderRadius: '10px',
+                              background: selfResetBusy ? '#334155' : 'linear-gradient(135deg, var(--accent-bright) 0%, var(--accent-core) 100%)',
+                              border: selfResetBusy ? '1px solid rgba(255,255,255,0.1)' : '1px solid var(--accent-rim)',
+                              boxShadow: selfResetBusy ? 'none' : '0 8px 20px -6px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.4)',
+                              color: selfResetBusy ? '#cbd5e1' : 'var(--btn-ink)',
                               fontSize: '12px',
-                              fontWeight: 900,
+                              fontWeight: 800,
                               cursor: selfResetBusy ? 'not-allowed' : 'pointer'
                             }}
                           >
@@ -11871,9 +12112,9 @@ else:
                         className="sg-flex-wrap-mobile"
                         style={{
                           padding: '12px 14px',
-                          background: '#07090e',
+                          background: 'rgba(5, 3, 11, 0.8)',
                           borderRadius: '10px',
-                          border: '1px solid rgba(5, 223, 114, 0.25)',
+                          border: '1px solid rgba(5, 223, 114, 0.28)',
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'space-between',
@@ -11890,9 +12131,9 @@ else:
                       </div>
                       <div style={{
                         padding: '12px 14px',
-                        background: '#0a0d14',
-                        borderRadius: '8px',
-                        fontFamily: 'monospace',
+                        background: 'rgba(5, 3, 11, 0.85)',
+                        borderRadius: '10px',
+                        fontFamily: 'var(--mono-font)',
                         fontSize: '11.5px',
                         color: '#cbd5e1',
                         lineHeight: '1.6',
@@ -11972,15 +12213,8 @@ else:
                 <button
                   type="button"
                   onClick={() => !bulkExtendBusy && setShowBulkExtendModal(false)}
-                  style={{
-                    background: 'transparent',
-                    border: '1px solid rgba(148, 163, 184, 0.2)',
-                    borderRadius: '6px',
-                    color: '#94a3b8',
-                    padding: '4px 10px',
-                    cursor: 'pointer',
-                    fontSize: '14px'
-                  }}
+                  style={styles.modalCloseBtn}
+                  aria-label="Close bulk extend modal"
                 >
                   ✕
                 </button>
@@ -12008,13 +12242,13 @@ else:
                 style={{
                   marginTop: '16px',
                   padding: '14px',
-                  borderRadius: '10px',
-                  background: isOwner ? 'rgba(250, 204, 21, 0.08)' : 'rgba(15, 23, 42, 0.85)',
+                  borderRadius: '12px',
+                  background: 'rgba(5, 3, 11, 0.72)',
                   border: isOwner
-                    ? '1px solid rgba(250, 204, 21, 0.3)'
+                    ? '1px solid var(--accent-rim)'
                     : isInsufficient
-                    ? '1px solid rgba(239, 68, 68, 0.4)'
-                    : '1px solid rgba(5, 223, 114, 0.3)'
+                    ? '1px solid rgba(239, 68, 68, 0.45)'
+                    : '1px solid rgba(5, 223, 114, 0.35)'
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', fontSize: '12px' }}>
@@ -12060,10 +12294,15 @@ else:
                   type="button"
                   onClick={() => handleBulkExtendAllKeys(bulkExtendDays, true)}
                   disabled={bulkExtendBusy || activeTargets.length === 0 || isInsufficient}
+                  className="sg-cta-glow"
                   style={{
-                    ...styles.primaryActionBtn,
-                    background: isInsufficient ? 'rgba(239, 68, 68, 0.3)' : '#c084fc',
-                    color: isInsufficient ? '#fca5a5' : '#07090e',
+                    ...styles.submitBtn,
+                    width: 'auto',
+                    minHeight: '42px',
+                    padding: '10px 18px',
+                    background: isInsufficient ? 'rgba(239, 68, 68, 0.25)' : 'linear-gradient(135deg, var(--accent-bright) 0%, var(--accent-core) 100%)',
+                    border: isInsufficient ? '1px solid rgba(239, 68, 68, 0.45)' : '1px solid var(--accent-rim)',
+                    color: isInsufficient ? '#fca5a5' : 'var(--btn-ink)',
                     fontWeight: 800,
                     cursor: isInsufficient || activeTargets.length === 0 ? 'not-allowed' : 'pointer'
                   }}
@@ -12513,12 +12752,12 @@ else:
                       setEditAppLoading(false)
                     }
                   }}
+                  className="sg-cta-glow"
                   style={{
                     ...styles.submitBtn,
                     width: 'auto',
-                    background: 'linear-gradient(180deg, #fbbf24 0%, #d97706 100%)',
-                    border: '1px solid rgba(254, 243, 199, 0.35)',
-                    color: '#07090e'
+                    padding: '10px 20px',
+                    minHeight: '42px'
                   }}
                 >
                   {editAppLoading ? 'SAVING...' : 'SAVE APP CONFIG'}
@@ -12614,28 +12853,24 @@ else:
                   value={bonusHoursInput}
                   onChange={(e) => setBonusHoursInput(Math.max(0.5, parseFloat(e.target.value) || 1))}
                   style={{
+                    ...styles.keyInput,
                     flex: 1,
-                    background: '#07090e',
-                    border: '1px solid rgba(234, 179, 8, 0.3)',
-                    color: '#f8fafc',
-                    padding: '10px 12px',
-                    borderRadius: '8px',
+                    border: '1px solid var(--accent-rim)',
                     fontSize: '14px',
-                    fontWeight: 700,
-                    outline: 'none'
+                    fontWeight: 700
                   }}
                 />
-                <span style={{ fontSize: '13px', color: '#94a3b8', fontWeight: 600 }}>
+                <span className="sg-mono-num" style={{ fontSize: '13px', color: '#94a3b8', fontWeight: 600 }}>
                   ≈ {bonusHoursInput >= 24 ? `${(bonusHoursInput / 24).toFixed(1)} Day(s)` : `${bonusHoursInput} Hr(s)`}
                 </span>
               </div>
             </div>
 
             {/* Summary Banner */}
-            <div style={{ background: 'rgba(234, 179, 8, 0.08)', border: '1px solid rgba(234, 179, 8, 0.25)', borderRadius: '10px', padding: '12px 14px', marginBottom: '18px' }}>
+            <div style={{ background: 'var(--accent-soft)', border: '1px solid var(--accent-rim)', borderRadius: '10px', padding: '12px 14px', marginBottom: '18px' }}>
               <div style={{ fontSize: '12px', color: '#cbd5e1', lineHeight: '1.4' }}>
                 🎁 <strong>Complimentary Bonus:</strong> This will extend key expiration by{' '}
-                <strong style={{ color: '#eab308' }}>+{bonusHoursInput >= 24 ? `${(bonusHoursInput / 24).toFixed(1)} Day(s) (${bonusHoursInput}h)` : `${bonusHoursInput} Hour(s)`}</strong> without charging wallet balance.
+                <strong style={{ color: 'var(--accent-bright)' }}>+{bonusHoursInput >= 24 ? `${(bonusHoursInput / 24).toFixed(1)} Day(s) (${bonusHoursInput}h)` : `${bonusHoursInput} Hour(s)`}</strong> without charging wallet balance.
               </div>
             </div>
 
@@ -12645,16 +12880,7 @@ else:
                 type="button"
                 onClick={() => setBonusModalKey(null)}
                 disabled={bonusLoading}
-                style={{
-                  padding: '9px 16px',
-                  borderRadius: '8px',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: bonusLoading ? 'not-allowed' : 'pointer',
-                  border: '1px solid rgba(148, 163, 184, 0.3)',
-                  background: 'transparent',
-                  color: '#94a3b8'
-                }}
+                style={styles.modalCancelBtn}
               >
                 Cancel
               </button>
@@ -12662,15 +12888,14 @@ else:
                 type="button"
                 onClick={handleConfirmGrantBonus}
                 disabled={bonusLoading || bonusHoursInput <= 0}
+                className="sg-cta-glow"
                 style={{
+                  ...styles.submitBtn,
+                  width: 'auto',
+                  minHeight: '42px',
                   padding: '9px 20px',
-                  borderRadius: '8px',
                   fontSize: '12px',
-                  fontWeight: 800,
                   cursor: bonusLoading ? 'not-allowed' : 'pointer',
-                  border: 'none',
-                  background: bonusLoading ? '#475569' : '#eab308',
-                  color: '#07090e',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px'
@@ -12710,20 +12935,22 @@ else:
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setRenewConfirmTarget(null)}
-                style={{ background: 'transparent', border: '1px solid rgba(148,163,184,0.2)', borderRadius: '6px', color: '#94a3b8', padding: '4px 10px', cursor: 'pointer', fontSize: '14px' }}
+                style={styles.modalCloseBtn}
+                aria-label="Close renewal dialog"
               >✕</button>
             </div>
 
-            <div style={{ background: 'rgba(0,217,255,0.07)', border: '1px solid rgba(0,217,255,0.2)', borderRadius: '10px', padding: '14px 16px', marginBottom: '18px' }}>
+            <div style={{ background: 'var(--accent-soft)', border: '1px solid var(--accent-rim)', borderRadius: '12px', padding: '14px 16px', marginBottom: '18px' }}>
               <div style={{ fontSize: '13px', color: '#94a3b8', marginBottom: '6px' }}>Renewal Details</div>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
                 <span style={{ fontSize: '13px', color: '#cbd5e1' }}>Target Account</span>
-                <span style={{ fontSize: '13px', fontWeight: 700, color: '#00d9ff' }}>@{renewConfirmTarget}</span>
+                <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--accent-bright)' }}>@{renewConfirmTarget}</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
                 <span style={{ fontSize: '13px', color: '#cbd5e1' }}>Duration</span>
-                <span style={{ fontSize: '13px', fontWeight: 700, color: '#a78bfa' }}>{renewConfirmDays} Days</span>
+                <span className="sg-mono-num" style={{ fontSize: '13px', fontWeight: 700, color: '#c084fc' }}>{renewConfirmDays} Days</span>
               </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ fontSize: '13px', color: '#cbd5e1' }}>Wallet Deduction</span>
@@ -12741,15 +12968,25 @@ else:
 
             <div style={{ display: 'flex', gap: '10px' }}>
               <button
+                type="button"
                 onClick={() => setRenewConfirmTarget(null)}
-                style={{ flex: 1, padding: '10px', borderRadius: '8px', border: '1px solid rgba(148,163,184,0.25)', background: 'rgba(148,163,184,0.08)', color: '#94a3b8', fontWeight: 700, cursor: 'pointer', fontSize: '13px' }}
+                style={{ ...styles.modalCancelBtn, flex: 1 }}
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleRenewUserSubscription}
                 disabled={renewConfirmLoading}
-                style={{ flex: 2, padding: '10px', borderRadius: '8px', border: '1px solid rgba(0,217,255,0.4)', background: renewConfirmLoading ? 'rgba(0,217,255,0.08)' : 'rgba(0,217,255,0.16)', color: '#00d9ff', fontWeight: 800, cursor: renewConfirmLoading ? 'not-allowed' : 'pointer', fontSize: '13px' }}
+                className="sg-cta-glow"
+                style={{
+                  ...styles.submitBtn,
+                  flex: 2,
+                  padding: '10px 14px',
+                  minHeight: '42px',
+                  cursor: renewConfirmLoading ? 'not-allowed' : 'pointer',
+                  fontSize: '13px'
+                }}
               >
                 {renewConfirmLoading ? '⏳ Renewing...' : `✅ Confirm Renew ${renewConfirmDays}D`}
               </button>
@@ -12783,16 +13020,10 @@ else:
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setPwdModalUser(null)}
-                style={{
-                  background: 'transparent',
-                  border: '1px solid rgba(148, 163, 184, 0.2)',
-                  borderRadius: '6px',
-                  color: '#94a3b8',
-                  padding: '4px 10px',
-                  cursor: 'pointer',
-                  fontSize: '14px'
-                }}
+                style={styles.modalCloseBtn}
+                aria-label="Close password reset dialog"
               >
                 ✕
               </button>
@@ -12807,7 +13038,7 @@ else:
                     value={pwdNewValue}
                     onChange={(e) => setPwdNewValue(e.target.value)}
                     placeholder="Enter new password..."
-                    style={{ ...styles.keyInput, flex: 1, fontFamily: 'monospace' }}
+                    style={{ ...styles.keyInput, flex: 1, fontFamily: 'var(--mono-font)' }}
                     required
                   />
                   <button
@@ -12817,9 +13048,9 @@ else:
                       ...styles.chipBtn,
                       fontSize: '11px',
                       whiteSpace: 'nowrap',
-                      background: 'rgba(0, 217, 255, 0.15)',
-                      border: '1px solid rgba(0, 217, 255, 0.35)',
-                      color: '#00d9ff'
+                      background: 'var(--accent-soft)',
+                      border: '1px solid var(--accent-rim)',
+                      color: 'var(--accent-bright)'
                     }}
                   >
                     🎲 Auto-Gen
@@ -12831,10 +13062,10 @@ else:
                 <button
                   type="button"
                   onClick={() => {
-                    navigator.clipboard.writeText(
-                      `⚡ Rymon Ghost Connect Login\nUsername: ${pwdModalUser}\nNew Password: ${pwdNewValue}\nPortal: https://greenvest.shop/`
+                    void copyWithFeedback(
+                      `⚡ Rymon Ghost Connect Login\nUsername: ${pwdModalUser}\nNew Password: ${pwdNewValue}\nPortal: https://greenvest.shop/`,
+                      '📋 Copied login credentials to clipboard!'
                     )
-                    showToast('📋 Copied login credentials to clipboard!')
                   }}
                   style={{
                     flex: 1,
@@ -12886,13 +13117,12 @@ else:
                 <button
                   type="submit"
                   disabled={pwdLoading}
+                  className="sg-cta-glow"
                   style={{
                     ...styles.submitBtn,
                     width: 'auto',
-                    padding: '10px 20px',
-                    background: '#05df72',
-                    color: '#07090e',
-                    fontWeight: 800
+                    minHeight: '42px',
+                    padding: '10px 20px'
                   }}
                 >
                   {pwdLoading ? 'SAVING...' : 'SAVE NEW PASSWORD'}
@@ -13042,17 +13272,17 @@ else:
                             }}
                             style={{
                               padding: '10px 12px',
-                              borderRadius: '8px',
-                              background: isChecked ? 'rgba(0, 217, 255, 0.12)' : 'rgba(255, 255, 255, 0.03)',
-                              border: isChecked ? '1px solid rgba(0, 217, 255, 0.45)' : '1px solid rgba(255, 255, 255, 0.08)',
+                              borderRadius: '10px',
+                              background: isChecked ? 'var(--accent-soft)' : 'rgba(255, 255, 255, 0.03)',
+                              border: isChecked ? '1px solid var(--accent-rim)' : '1px solid rgba(255, 255, 255, 0.08)',
                               display: 'flex',
                               alignItems: 'center',
                               justifyContent: 'space-between',
                               cursor: 'pointer'
                             }}
                           >
-                            <span style={{ fontSize: '13px', color: isChecked ? '#00d9ff' : '#cbd5e1', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                              <IconGamepad size={14} color="#00d9ff" /> {app.name}
+                            <span style={{ fontSize: '13px', color: isChecked ? 'var(--accent-bright)' : '#cbd5e1', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                              <IconGamepad size={14} color="var(--accent-core)" /> {app.name}
                               {app.status !== 'ACTIVE' && (
                                 <span style={{ fontSize: '10px', color: '#fbbf24', fontWeight: 800 }}>({app.status})</span>
                               )}
@@ -13068,7 +13298,7 @@ else:
                                   setAppPermSelectedApps(appPermSelectedApps.filter((a) => a.toLowerCase() !== app.name.toLowerCase()))
                                 }
                               }}
-                              style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: '#00d9ff' }}
+                              style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: 'var(--accent-core)' }}
                             />
                           </div>
                         )
@@ -13079,7 +13309,7 @@ else:
 
               {/* Per-User Key Capabilities & Limits */}
               <div style={{ paddingTop: '10px', borderTop: '1px solid rgba(255, 255, 255, 0.08)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <div style={{ fontSize: '11px', color: '#a78bfa', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                <div style={{ fontSize: '11px', color: 'var(--accent-bright)', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                   Account Capabilities &amp; Limits Override
                 </div>
 
@@ -13278,7 +13508,7 @@ const styles: Record<string, React.CSSProperties> = {
     color: 'var(--text-main)',
     fontFamily: 'var(--sans-font)',
     position: 'relative',
-    overflowX: 'hidden'
+    overflowX: 'clip'
   },
   ambientGrid: {
     position: 'fixed',
@@ -13345,9 +13575,11 @@ const styles: Record<string, React.CSSProperties> = {
     gap: '6px',
     padding: '6px 12px',
     minHeight: '36px',
-    backgroundColor: 'rgba(255, 255, 255, 0.06)',
-    border: '1px solid rgba(255, 255, 255, 0.12)',
-    borderRadius: '8px',
+    backgroundColor: 'rgba(255, 255, 255, 0.055)',
+    border: '1px solid rgba(255, 255, 255, 0.13)',
+    borderTopColor: 'rgba(255, 255, 255, 0.24)',
+    boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.1)',
+    borderRadius: '10px',
     fontSize: '12px',
     fontWeight: 700,
     cursor: 'pointer',
@@ -13562,15 +13794,18 @@ const styles: Record<string, React.CSSProperties> = {
     transition: 'border-color 0.15s ease, box-shadow 0.15s ease'
   },
   chipBtn: {
-    padding: '6px 12px',
+    padding: '7px 13px',
     minHeight: '36px',
     backgroundColor: 'rgba(255, 255, 255, 0.05)',
-    border: '1px solid rgba(255, 255, 255, 0.1)',
-    borderRadius: '6px',
-    color: '#cbd5e1',
-    fontSize: '11px',
+    border: '1px solid rgba(255, 255, 255, 0.12)',
+    borderTopColor: 'rgba(255, 255, 255, 0.22)',
+    boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+    borderRadius: '9px',
+    color: '#e2e8f0',
+    fontSize: '11.5px',
     fontWeight: 600,
-    cursor: 'pointer'
+    cursor: 'pointer',
+    transition: 'transform 0.16s ease, border-color 0.16s ease, background-color 0.16s ease'
   },
   submitBtn: {
     padding: '12px 20px',
@@ -13617,7 +13852,7 @@ const styles: Record<string, React.CSSProperties> = {
   sidebar: {
     width: '240px',
     backgroundColor: 'var(--glass-strong)',
-    borderRight: '1px solid rgba(255, 255, 255, 0.09)',
+    borderRight: '1px solid rgba(255, 255, 255, 0.1)',
     padding: '16px 12px',
     display: 'flex',
     flexDirection: 'column',
@@ -13631,7 +13866,7 @@ const styles: Record<string, React.CSSProperties> = {
     left: 0,
     bottom: 0,
     zIndex: 100,
-    backgroundColor: 'rgba(9, 7, 16, 0.97)',
+    backgroundColor: 'var(--glass-strong)',
     boxShadow: '8px 0 32px rgba(0, 0, 0, 0.65)'
   },
   sidebarUserCard: {
@@ -13696,9 +13931,9 @@ const styles: Record<string, React.CSSProperties> = {
     gap: '10px',
     padding: '10px 12px',
     minHeight: '44px',
-    borderRadius: '8px',
+    borderRadius: '10px',
     backgroundColor: 'transparent',
-    border: 'none',
+    border: '1px solid transparent',
     color: '#94a3b8',
     fontSize: '13px',
     fontWeight: 600,
@@ -13706,13 +13941,15 @@ const styles: Record<string, React.CSSProperties> = {
     textAlign: 'left',
     width: '100%',
     touchAction: 'manipulation',
-    transition: 'all 0.15s ease'
+    transition: 'all 0.16s ease'
   },
   navItemActive: {
     backgroundColor: 'var(--accent-soft)',
     color: '#f8fafc',
     fontWeight: 700,
-    borderLeft: '2px solid var(--accent-core)'
+    border: '1px solid var(--accent-rim)',
+    borderLeft: '3px solid var(--accent-core)',
+    boxShadow: '0 6px 18px -10px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.16)'
   },
   navIcon: {
     display: 'flex',
@@ -13783,10 +14020,11 @@ const styles: Record<string, React.CSSProperties> = {
     alignItems: 'center',
     gap: '12px',
     padding: '14px 16px',
-    backgroundColor: 'rgba(13, 17, 25, 0.94)',
-    border: '1px solid rgba(255, 255, 255, 0.08)',
-    boxShadow: '0 8px 20px -8px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
-    borderRadius: '11px',
+    backgroundColor: 'var(--glass-bg)',
+    border: '1px solid rgba(255, 255, 255, 0.1)',
+    borderTop: '1px solid rgba(255, 255, 255, 0.24)',
+    boxShadow: '0 8px 20px -8px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
+    borderRadius: '14px',
     cursor: 'pointer',
     userSelect: 'none',
     touchAction: 'manipulation',
@@ -13826,10 +14064,11 @@ const styles: Record<string, React.CSSProperties> = {
   },
   cardBox: {
     padding: '18px',
-    backgroundColor: 'rgba(13, 17, 25, 0.94)',
-    border: '1px solid rgba(255, 255, 255, 0.08)',
-    boxShadow: '0 10px 26px -10px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
-    borderRadius: '12px',
+    backgroundColor: 'var(--glass-bg)',
+    border: '1px solid rgba(255, 255, 255, 0.1)',
+    borderTop: '1px solid rgba(255, 255, 255, 0.24)',
+    boxShadow: '0 10px 26px -10px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
+    borderRadius: '16px',
     minWidth: 0
   },
   cardHeader: {
@@ -13847,10 +14086,11 @@ const styles: Record<string, React.CSSProperties> = {
   },
   quickActionCard: {
     padding: '10px 12px',
-    backgroundColor: 'rgba(17, 24, 39, 0.92)',
-    border: '1px solid rgba(255, 255, 255, 0.1)',
-    boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25)',
-    borderRadius: '8px',
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    border: '1px solid rgba(255, 255, 255, 0.11)',
+    borderTopColor: 'rgba(255, 255, 255, 0.22)',
+    boxShadow: '0 4px 14px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+    borderRadius: '11px',
     display: 'flex',
     alignItems: 'center',
     gap: '8px',
@@ -13858,7 +14098,7 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#f8fafc',
     minHeight: '48px',
     touchAction: 'manipulation',
-    transition: 'transform 0.15s ease, border-color 0.15s ease'
+    transition: 'transform 0.15s ease, border-color 0.15s ease, background-color 0.15s ease'
   },
   quickActionIcon: {
     display: 'flex',
@@ -13925,10 +14165,11 @@ const styles: Record<string, React.CSSProperties> = {
   },
   managementCard: {
     padding: '20px 18px',
-    backgroundColor: 'rgba(13, 17, 25, 0.94)',
-    border: '1px solid rgba(255, 255, 255, 0.08)',
-    boxShadow: '0 12px 30px -12px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
-    borderRadius: '12px',
+    backgroundColor: 'var(--glass-bg)',
+    border: '1px solid rgba(255, 255, 255, 0.1)',
+    borderTop: '1px solid rgba(255, 255, 255, 0.24)',
+    boxShadow: '0 12px 30px -12px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
+    borderRadius: '16px',
     minWidth: 0
   },
   formGrid2Col: {
@@ -13939,9 +14180,10 @@ const styles: Record<string, React.CSSProperties> = {
   invoiceSummaryBox: {
     marginTop: '16px',
     padding: '14px',
-    backgroundColor: 'rgba(10, 15, 28, 0.9)',
-    border: '1px solid rgba(255, 255, 255, 0.1)',
-    borderRadius: '8px',
+    backgroundColor: 'rgba(5, 3, 11, 0.72)',
+    border: '1px solid rgba(255, 255, 255, 0.11)',
+    borderTopColor: 'var(--accent-rim)',
+    borderRadius: '12px',
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -13990,19 +14232,20 @@ const styles: Record<string, React.CSSProperties> = {
     width: '100%',
     padding: '10px 14px',
     minHeight: '44px',
-    backgroundColor: 'rgba(10, 15, 28, 0.9)',
-    border: '1px solid rgba(255, 255, 255, 0.12)',
-    borderRadius: '8px',
+    backgroundColor: 'rgba(5, 3, 11, 0.76)',
+    border: '1px solid rgba(255, 255, 255, 0.13)',
+    borderRadius: '10px',
     color: '#f8fafc',
     fontSize: '13px',
     outline: 'none',
     boxSizing: 'border-box'
   },
   tableCard: {
-    backgroundColor: 'rgba(13, 17, 25, 0.94)',
-    border: '1px solid rgba(255, 255, 255, 0.08)',
-    boxShadow: '0 12px 30px -12px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05)',
-    borderRadius: '12px',
+    backgroundColor: 'var(--glass-bg)',
+    border: '1px solid rgba(255, 255, 255, 0.1)',
+    borderTop: '1px solid rgba(255, 255, 255, 0.24)',
+    boxShadow: '0 12px 30px -12px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+    borderRadius: '16px',
     overflow: 'hidden'
   },
   dataTable: {
@@ -14012,8 +14255,8 @@ const styles: Record<string, React.CSSProperties> = {
     textAlign: 'left'
   },
   th: {
-    padding: '10px 12px',
-    backgroundColor: 'rgba(10, 15, 28, 0.96)',
+    padding: '11px 12px',
+    backgroundColor: 'rgba(9, 7, 16, 0.9)',
     color: '#94a3b8',
     fontSize: '11px',
     fontWeight: 700,
@@ -14105,9 +14348,11 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#10b981'
   },
   actionIconBtn: {
-    background: 'rgba(255, 255, 255, 0.04)',
-    border: '1px solid rgba(255, 255, 255, 0.08)',
-    borderRadius: '6px',
+    background: 'rgba(255, 255, 255, 0.055)',
+    border: '1px solid rgba(255, 255, 255, 0.12)',
+    borderTopColor: 'rgba(255, 255, 255, 0.22)',
+    boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+    borderRadius: '8px',
     cursor: 'pointer',
     padding: '6px 8px',
     fontSize: '12px',
@@ -14199,12 +14444,29 @@ const styles: Record<string, React.CSSProperties> = {
     gap: '10px',
     justifyContent: 'center'
   },
+  modalCloseBtn: {
+    width: '34px',
+    height: '34px',
+    minWidth: '34px',
+    minHeight: '34px',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: '9px',
+    backgroundColor: 'rgba(255, 255, 255, 0.055)',
+    border: '1px solid rgba(255, 255, 255, 0.14)',
+    color: '#94a3b8',
+    fontSize: '14px',
+    fontWeight: 700,
+    cursor: 'pointer'
+  },
   modalCancelBtn: {
     padding: '10px 18px',
-    minHeight: '44px',
-    borderRadius: '6px',
-    backgroundColor: 'rgba(255, 255, 255, 0.05)',
-    border: '1px solid rgba(255, 255, 255, 0.1)',
+    minHeight: '42px',
+    borderRadius: '10px',
+    backgroundColor: 'rgba(255, 255, 255, 0.055)',
+    border: '1px solid rgba(255, 255, 255, 0.14)',
+    borderTopColor: 'rgba(255, 255, 255, 0.24)',
     color: '#cbd5e1',
     fontWeight: 600,
     fontSize: '12px',
