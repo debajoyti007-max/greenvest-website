@@ -17,7 +17,6 @@ import {
   type RymonAccount,
   type RymonLicense,
   type RymonActivity,
-  type StreamerControlRecord,
   loginWithCredentials,
   verifyLicenseKey,
   fetchAllLicensesResult,
@@ -66,8 +65,7 @@ import {
   isBulkPauseEligible,
   canBulkExtendKeyByDays,
   getEffectiveRemainingMs,
-  fetchAllStreamerControlsResult,
-  isStreamerKeyActivelyPlaying,
+  isLicenseKeyActivelyPlaying,
   type SovereignSecurityPolicy,
   type PolicyVersionBaseline,
   getSovereignSecurityPolicy,
@@ -87,7 +85,7 @@ import {
   formatUserAppAccessBadge,
   resolveUserLimits,
   type RegisteredApp,
-  STREAMER_HEARTBEAT_TIMEOUT_MS,
+  KEY_HEARTBEAT_TIMEOUT_MS,
   getLocalRegisteredApps,
   fetchRegisteredApps,
   subscribeRegistryCrossTabCommits,
@@ -159,8 +157,8 @@ type TabType =
 
 const DEFAULT_ANON_STREAMER: RymonAccount = {
   id: 'usr-streamer',
-  username: 'Streamer VIP',
-  email: 'streamer@greenvest.shop',
+  username: 'License Holder',
+  email: 'portal@greenvest.shop',
   role: 'streamer',
   balance: 0,
   uplink: 'debajoyti',
@@ -630,8 +628,7 @@ export default function RymonConnect() {
   const [walletBalance, setWalletBalance] = useState(0)
 
 
-  // Streamer Telemetry State
-  const [record, setRecord] = useState<StreamerControlRecord | null>(null)
+  // Portal Telemetry State
   const [expiryDate, setExpiryDate] = useState<Date | null>(null)
   const [ping, setPing] = useState<number | null>(null)
   const [isLiveConnected, setIsLiveConnected] = useState(false)
@@ -678,14 +675,10 @@ export default function RymonConnect() {
   const [keysList, setKeysList] = useState<RymonLicense[]>([])
   const [usersList, setUsersList] = useState<RymonAccount[]>([])
   const [activities, setActivities] = useState<RymonActivity[]>([])
-  const [streamerControls, setStreamerControls] = useState<StreamerControlRecord[]>([])
   const [dbHealth, setDbHealth] = useState<DatabaseHealthReport | null>(null)
 
   const keysListRef = useRef(keysList)
   keysListRef.current = keysList
-  const staffListsHydratedRef = useRef(false)
-  const streamerControlsRef = useRef(streamerControls)
-  streamerControlsRef.current = streamerControls
   const activeTabRef = useRef(activeTab)
   activeTabRef.current = activeTab
 
@@ -1150,76 +1143,31 @@ export default function RymonConnect() {
   }, [])
 
 
-  // 2. Fetch Live Supabase Data when Authenticated
+  // 2. Fetch Live Supabase Data when Authenticated (Zero Realtime WebSockets for Free Tier)
   useEffect(() => {
     if (!isAuthenticated) return
 
     let isMounted = true
-    staffListsHydratedRef.current = false
     const sessionTokenAtStart = getStoredSessionToken()
     const isCurrentSessionValid = () =>
       isMounted && !isLoggingOutRef.current && getStoredSessionToken() === sessionTokenAtStart
     const isStreamerRole = currentUser?.role === 'streamer'
     const isStaffManager = currentUser?.role === 'owner' || currentUser?.role === 'admin'
-    const isRootActor = !currentUser || currentUser.username.toLowerCase() === 'debajoyti'
     let lastStaffSyncAt = Date.now()
-    const recentRealtimeEvents = new Map<
-      string,
-      { eventType: 'UPSERT' | 'DELETE'; ctrl?: StreamerControlRecord; ts: number }
-    >()
-
-    const outOfScopeCooldown = new Map<string, number>()
-    const pendingUnknownKeys = new Set<string>()
-    let unknownReconcileInFlight = false
-
-    const mergeControlsSnapshot = (
-      snapshot: StreamerControlRecord[],
-      sinceTs: number,
-      allowedKeys: Set<string> | null
-    ): StreamerControlRecord[] => {
-      let merged = allowedKeys ? snapshot.filter((c) => allowedKeys.has(c.license_key)) : snapshot
-      for (const [licenseKey, ev] of recentRealtimeEvents.entries()) {
-        if (ev.ts < sinceTs) {
-          recentRealtimeEvents.delete(licenseKey)
-          continue
-        }
-        if (ev.eventType === 'DELETE') {
-          merged = merged.filter((c) => c.license_key !== licenseKey)
-        } else if (ev.ctrl) {
-          if (allowedKeys && !allowedKeys.has(licenseKey)) continue
-          const idx = merged.findIndex((c) => c.license_key === licenseKey)
-          if (idx !== -1) {
-            if (merged === snapshot) merged = [...merged]
-            merged[idx] = { ...merged[idx], ...ev.ctrl }
-          } else {
-            merged = [ev.ctrl, ...(merged === snapshot ? [...merged] : merged)]
-          }
-        }
-      }
-      return merged
-    }
 
     async function loadLiveData() {
-      const bootSyncStartedAt = Date.now()
       const bootLicenseSeq = ++licenseSnapshotSeqRef.current
       const bootReqId = ++bootRegistryReqRef.current
       const bootCommitVersionAtStart = getRegisteredAppsCommitVersion()
       const bootSnapshotBaseline = registrySnapshotAppliedSeqRef.current
       const bootScope = getCurrentSessionScopeId()
 
-      // ========================================================================
-      // GUIDE 2 & 3 SENIOR ARCHITECTURE: FULL CONCURRENT PROMISE.ALLSETTLED
-      // Eliminates Trap 3 (sequential awaiting) & prevents partial query failures
-      // from aborting core UI rendering (Promise.all fails-fast).
-      // All 8 streams fire at t = 0, reducing load latency from ~1000ms to ~300ms.
-      // ========================================================================
       const [
         ,
         ,
         lcsRes,
         usrsRes,
         actsRes,
-        ctrlsRes,
         refsRes,
         appsRes
       ] = await Promise.allSettled([
@@ -1228,7 +1176,6 @@ export default function RymonConnect() {
         fetchAllLicensesResult(currentUser),
         fetchAllAccounts(currentUser),
         isStreamerRole ? Promise.resolve([]) : fetchAllActivities(currentUser),
-        fetchAllStreamerControlsResult(currentUser),
         fetchReferralCodes(currentUser),
         fetchRegisteredApps()
       ])
@@ -1248,8 +1195,6 @@ export default function RymonConnect() {
         const lcs: RymonLicense[] = lcsOutcome.remoteOk || keysListRef.current.length === 0 ? lcsOutcome.rows : keysListRef.current
         const usrs: RymonAccount[] = usrsRes.status === 'fulfilled' ? usrsRes.value : []
         const acts: RymonActivity[] = actsRes.status === 'fulfilled' ? actsRes.value : []
-        const ctrlsOutcome = ctrlsRes.status === 'fulfilled' ? ctrlsRes.value : { rows: [], remoteOk: false }
-        const ctrls: StreamerControlRecord[] = ctrlsOutcome.remoteOk ? ctrlsOutcome.rows : streamerControlsRef.current
         const refs: RymonReferral[] = refsRes.status === 'fulfilled' ? refsRes.value : []
 
         if (isStreamerRole && currentKey) {
@@ -1281,15 +1226,10 @@ export default function RymonConnect() {
         } else if (bootLicenseSeq === licenseSnapshotSeqRef.current && (lcsOutcome.remoteOk || keysListRef.current.length === 0)) {
           setKeysList(lcs)
         }
-        const effectiveKeys = bootLicenseSeq === licenseSnapshotSeqRef.current ? lcs : keysListRef.current
-        const allowedKeys = !isRootActor && !isStreamerRole ? new Set(effectiveKeys.map((k) => k.license_key)) : null
         setUsersList(usrs)
         setActivities(acts)
-        if (ctrlsOutcome.remoteOk) {
-          setStreamerControls(mergeControlsSnapshot(ctrls, bootSyncStartedAt, allowedKeys))
-        }
         setReferralList(refs)
-        staffListsHydratedRef.current = true
+        setIsLiveConnected(Boolean(lcsOutcome.remoteOk || !supabase))
         if (appsRes.status === 'fulfilled' && bootRegistryReqRef.current === bootReqId) {
           commitRegisteredAppsFromRead(
             appsRes.value,
@@ -1299,14 +1239,12 @@ export default function RymonConnect() {
           )
         }
 
-        // Auto-select a target license key for Staff so Streamer Remote works immediately
+        // Auto-select a target license key for Staff so License Portal works immediately
         setCurrentKey((prevKey) => {
           if (prevKey) return prevKey
           if (lcs.length === 0) return ''
-          const playingCtrl = ctrls.find((c) => isStreamerKeyActivelyPlaying(c))
-          if (playingCtrl && lcs.some((k) => k.license_key === playingCtrl.license_key)) {
-            return playingCtrl.license_key
-          }
+          const playingLic = lcs.find((k) => isLicenseKeyActivelyPlaying(k))
+          if (playingLic) return playingLic.license_key
           const boundActive = lcs.find((k) => k.status === 'ACTIVE' && k.device_hwid)
           if (boundActive) return boundActive.license_key
           const anyActive = lcs.find((k) => k.status === 'ACTIVE')
@@ -1389,41 +1327,19 @@ export default function RymonConnect() {
 
     const syncStaffCollections = async (forceRefresh: boolean = false) => {
       if (!isCurrentSessionValid()) return
-      const syncStartedAt = Date.now()
       const syncLicenseSeq = ++licenseSnapshotSeqRef.current
-      lastStaffSyncAt = syncStartedAt
-      const candidateUnknowns = Array.from(pendingUnknownKeys)
-      pendingUnknownKeys.clear()
-      const [cRes, lRes, uRes] = await Promise.allSettled([
-        fetchAllStreamerControlsResult(currentUser, forceRefresh),
+      lastStaffSyncAt = Date.now()
+      const [lRes, uRes] = await Promise.allSettled([
         fetchAllLicensesResult(currentUser, forceRefresh),
         isStaffManager ? fetchAllAccounts(currentUser, forceRefresh) : Promise.resolve(null)
       ])
       if (!isCurrentSessionValid()) return
       const lOutcome = lRes.status === 'fulfilled' ? lRes.value : { rows: keysListRef.current, remoteOk: false }
-      const nextKeys =
-        lOutcome.remoteOk && syncLicenseSeq === licenseSnapshotSeqRef.current ? lOutcome.rows : keysListRef.current
       if (lOutcome.remoteOk && syncLicenseSeq === licenseSnapshotSeqRef.current) {
         setKeysList(lOutcome.rows)
-      }
-      if (lOutcome.remoteOk && candidateUnknowns.length > 0) {
-        const knownSet = new Set(nextKeys.map((k) => k.license_key))
-        const cooldownUntil = Date.now() + 120000
-        for (const k of candidateUnknowns) {
-          if (!knownSet.has(k)) {
-            outOfScopeCooldown.set(k, cooldownUntil)
-          }
-        }
+        setIsLiveConnected(true)
       }
       if (uRes.status === 'fulfilled' && Array.isArray(uRes.value)) setUsersList(uRes.value)
-      const cOutcome = cRes.status === 'fulfilled' ? cRes.value : { rows: [], remoteOk: false }
-      const allowedKeys = !isRootActor ? new Set(nextKeys.map((k) => k.license_key)) : null
-      if (cOutcome.remoteOk) {
-        setStreamerControls(mergeControlsSnapshot(cOutcome.rows, syncStartedAt, allowedKeys))
-      } else {
-        setStreamerControls((prev) => mergeControlsSnapshot(prev, syncStartedAt, allowedKeys))
-      }
-      staffListsHydratedRef.current = true
     }
 
     // Periodic 3-minute visibility-gated sweep for staff roles (skip for streamers)
@@ -1436,26 +1352,6 @@ export default function RymonConnect() {
 
     // Debounced resume refresh when returning to a stale tab (> 60s since last sync)
     let visibilitySyncTimer: ReturnType<typeof setTimeout> | null = null
-    let reconcileTimer: ReturnType<typeof setTimeout> | null = null
-    const scheduleUnknownEventReconcile = (unknownKey?: string) => {
-      if (!isMounted) return
-      if (unknownKey) {
-        const blockedUntil = outOfScopeCooldown.get(unknownKey) || 0
-        if (blockedUntil > Date.now()) return
-        pendingUnknownKeys.add(unknownKey)
-      }
-      if (reconcileTimer || unknownReconcileInFlight) return
-      reconcileTimer = setTimeout(() => {
-        reconcileTimer = null
-        if (isMounted && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
-          unknownReconcileInFlight = true
-          void syncStaffCollections(true).finally(() => {
-            unknownReconcileInFlight = false
-          })
-        }
-      }, 350)
-    }
-
     const handleVisibilitySync = () => {
       if (isStreamerRole || !isMounted) return
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
@@ -1478,105 +1374,10 @@ export default function RymonConnect() {
       document.addEventListener('visibilitychange', handleVisibilitySync)
     }
 
-    // Subscribe only to active published Realtime table (rymon_streamer_controls) for non-streamer roles
-    // Buffer bursts for 120ms so simultaneous player heartbeats merge into a single state update.
-    if (supabase && !isStreamerRole) {
-      const pendingRealtimeBatch = new Map<string, { eventType: 'UPSERT' | 'DELETE'; ctrl?: StreamerControlRecord }>()
-      let realtimeFlushTimer: ReturnType<typeof setTimeout> | null = null
-
-      const flushRealtimeBatch = () => {
-        realtimeFlushTimer = null
-        if (!isCurrentSessionValid() || pendingRealtimeBatch.size === 0) {
-          pendingRealtimeBatch.clear()
-          return
-        }
-        const batch = Array.from(pendingRealtimeBatch.entries())
-        pendingRealtimeBatch.clear()
-        const allowedKeys = !isRootActor ? new Set(keysListRef.current.map((k) => k.license_key)) : null
-        setStreamerControls((prev) => {
-          let next = prev
-          for (const [licenseKey, item] of batch) {
-            if (item.eventType === 'DELETE') {
-              next = next.filter((c) => c.license_key !== licenseKey)
-            } else if (item.ctrl) {
-              if (allowedKeys && !allowedKeys.has(licenseKey)) continue
-              const idx = next.findIndex((c) => c.license_key === licenseKey)
-              if (idx !== -1) {
-                if (next === prev) next = [...prev]
-                next[idx] = { ...next[idx], ...item.ctrl }
-              } else {
-                next = [item.ctrl, ...(next === prev ? [...prev] : next)]
-              }
-            }
-          }
-          return next
-        })
-      }
-
-      const channel = supabase
-        .channel('rymon-global-sync')
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'rymon_streamer_controls' },
-          (payload) => {
-            if (!isMounted) return
-            const eventTs = Date.now()
-            if ((payload.eventType === 'UPDATE' || payload.eventType === 'INSERT') && payload.new) {
-              const incoming = payload.new as StreamerControlRecord
-              if (!staffListsHydratedRef.current) {
-                if (isRootActor) {
-                  recentRealtimeEvents.set(incoming.license_key, { eventType: 'UPSERT', ctrl: incoming, ts: eventTs })
-                } else {
-                  scheduleUnknownEventReconcile(incoming.license_key)
-                }
-                return
-              }
-              if (
-                !isRootActor &&
-                !keysListRef.current.some((k) => k.license_key === incoming.license_key)
-              ) {
-                scheduleUnknownEventReconcile(incoming.license_key)
-                return
-              }
-              recentRealtimeEvents.set(incoming.license_key, { eventType: 'UPSERT', ctrl: incoming, ts: eventTs })
-              pendingRealtimeBatch.set(incoming.license_key, { eventType: 'UPSERT', ctrl: incoming })
-            } else if (payload.eventType === 'DELETE' && payload.old) {
-              const oldKey = (payload.old as Partial<StreamerControlRecord>).license_key
-              if (!oldKey) return
-              recentRealtimeEvents.set(oldKey, { eventType: 'DELETE', ts: eventTs })
-              pendingRealtimeBatch.set(oldKey, { eventType: 'DELETE' })
-            } else {
-              return
-            }
-            if (!realtimeFlushTimer) {
-              realtimeFlushTimer = setTimeout(flushRealtimeBatch, 120)
-            }
-          }
-        )
-        .subscribe()
-
-      return () => {
-        isMounted = false
-        staffListsHydratedRef.current = false
-        if (statusPollTimer) clearInterval(statusPollTimer)
-        if (visibilitySyncTimer) clearTimeout(visibilitySyncTimer)
-        if (reconcileTimer) clearTimeout(reconcileTimer)
-        if (realtimeFlushTimer) clearTimeout(realtimeFlushTimer)
-        pendingRealtimeBatch.clear()
-        recentRealtimeEvents.clear()
-        if (typeof document !== 'undefined') {
-          document.removeEventListener('visibilitychange', handleVisibilitySync)
-        }
-        if (supabase) supabase.removeChannel(channel)
-      }
-    }
-
     return () => {
       isMounted = false
-      staffListsHydratedRef.current = false
       if (statusPollTimer) clearInterval(statusPollTimer)
       if (visibilitySyncTimer) clearTimeout(visibilitySyncTimer)
-      if (reconcileTimer) clearTimeout(reconcileTimer)
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilitySync)
       }
@@ -1653,126 +1454,16 @@ export default function RymonConnect() {
     }
   }, [registeredApps, genGame, connectSelectedApp, isCustomAppMode, permittedGenApps, currentUserLimits, genDuration, genQuantity, genDevicesMax])
 
-  // 3. Telemetry Realtime Subscription for Current Key
+  // 3. Keep expiry countdown in sync with selected license key (zero secondary table/Realtime sockets)
   useEffect(() => {
-    if (!isAuthenticated || !currentKey || !supabase) return
-
-    let isMounted = true
-    let cachedCtrl: Partial<StreamerControlRecord> | null = null
-    let isDbSyncing = false
-
-    async function syncFromSupabase() {
-      if (!supabase || isDbSyncing) return
-      isDbSyncing = true
-      try {
-        const targetLic = currentKey ? keysList.find((k) => k.license_key.toUpperCase() === currentKey.toUpperCase()) : null
-        const isKeyVip = Boolean(
-          targetLic?.plan_duration?.includes('[VIP]') ||
-          record?.streamer_name?.includes('VIP_REALTIME') ||
-          record?.streamer_name?.startsWith('VIP|')
-        )
-
-        let ctrlData: StreamerControlRecord | null = null
-        if (isKeyVip) {
-          const { data } = await supabase
-            .from('rymon_streamer_controls')
-            .select('*')
-            .eq('license_key', currentKey)
-            .maybeSingle()
-          ctrlData = (data as StreamerControlRecord | null) || null
-        }
-
-        if (isMounted) {
-          const isRootFounder = currentUser?.username?.toLowerCase() === 'debajoyti'
-          const isStreamerUser = currentUser?.role === 'streamer'
-          const keyCreator = (targetLic?.creator_username || ctrlData?.creator || '').toLowerCase()
-          if (!isRootFounder && !isStreamerUser && (keyCreator === 'debajoyti' || (keysList.length > 0 && !targetLic))) {
-            setCurrentKey(keysList[0]?.license_key || '')
-            setRecord(null)
-            return
-          }
-
-          if (ctrlData) cachedCtrl = ctrlData
-
-          if (targetLic?.expires_at) {
-            setExpiryDate(new Date(targetLic.expires_at))
-          } else if (targetLic?.status === 'WAITING') {
-            setExpiryDate(null)
-          }
-
-          // If DB had stale is_online=true when activelyPlaying is false, reset in background
-          if (ctrlData && isKeyVip) {
-            const tempMerged = { ...ctrlData, last_heartbeat: ctrlData.last_heartbeat || targetLic?.last_heartbeat } as StreamerControlRecord
-            if (ctrlData.is_online && !isStreamerKeyActivelyPlaying(tempMerged)) {
-              supabase
-                .from('rymon_streamer_controls')
-                .update({ is_online: false, updated_at: new Date().toISOString() })
-                .eq('license_key', currentKey)
-                .then(() => {})
-            }
-          }
-        }
-      } catch {
-      } finally {
-        isDbSyncing = false
-      }
+    if (!isAuthenticated || !currentKey) return
+    const targetLic = keysList.find((k) => k.license_key.toUpperCase() === currentKey.toUpperCase())
+    if (targetLic?.expires_at) {
+      setExpiryDate(new Date(targetLic.expires_at))
+    } else if (targetLic?.status === 'WAITING') {
+      setExpiryDate(null)
     }
-
-    // Initial load: fetch DB baseline
-    void syncFromSupabase()
-
-    const targetLic = currentKey ? keysList.find((k) => k.license_key.toUpperCase() === currentKey.toUpperCase()) : null
-    const isKeyVip = Boolean(
-      targetLic?.plan_duration?.includes('[VIP]') ||
-      record?.streamer_name?.includes('VIP_REALTIME') ||
-      record?.streamer_name?.startsWith('VIP|')
-    )
-
-    if (!isKeyVip) {
-      return () => {
-        isMounted = false
-      }
-    }
-
-    const channel = supabase
-      .channel(`streamer-remote-${currentKey}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'rymon_streamer_controls',
-          filter: `license_key=eq.${currentKey}`
-        },
-        (payload) => {
-          if (payload.new && isMounted) {
-            cachedCtrl = { ...(cachedCtrl || {}), ...(payload.new as StreamerControlRecord) }
-            setRecord((prev) => {
-              const nextRec = {
-                ...(prev || ({} as StreamerControlRecord)),
-                ...(payload.new as StreamerControlRecord)
-              }
-              return {
-                ...nextRec,
-                is_online: isStreamerKeyActivelyPlaying(nextRec)
-              }
-            })
-            setIsLiveConnected(true)
-          }
-        }
-      )
-      .subscribe((status) => {
-        if (status === 'SUBSCRIBED' && isMounted) {
-          setIsLiveConnected(true)
-        }
-      })
-
-    return () => {
-      isMounted = false
-      if (supabase) supabase.removeChannel(channel)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAuthenticated, currentKey, currentUser?.role])
+  }, [isAuthenticated, currentKey, keysList])
 
   // 4. Dynamic Ping Telemetry & Origin Network Latency Probe (authenticated tabs only)
   useEffect(() => {
@@ -1790,8 +1481,13 @@ export default function RymonConnect() {
         const measured = Math.max(1, Math.round(performance.now() - t0))
         if (!isCancelled) {
           setPing(measured)
+          setIsLiveConnected(true)
         }
-      } catch {}
+      } catch {
+        if (!isCancelled) {
+          setIsLiveConnected(false)
+        }
+      }
     }
 
     probeLivePing()
@@ -1940,8 +1636,8 @@ export default function RymonConnect() {
 
       const streamerUser: RymonAccount = {
         id: 'usr-streamer',
-        username: 'Streamer VIP',
-        email: 'streamer@rymon.vip',
+        username: 'License Holder',
+        email: 'portal@greenvest.shop',
         role: 'streamer',
         balance: 0,
         uplink: 'debajoyti',
@@ -1984,15 +1680,13 @@ export default function RymonConnect() {
       } catch {}
     }
 
-    staffListsHydratedRef.current = false
     setIsAuthenticated(false)
     setCurrentUser(null)
     setCurrentKey('')
-    setRecord(null)
+    setIsLiveConnected(false)
     setKeysList([])
     setUsersList([])
     setActivities([])
-    setStreamerControls([])
     setReferralList([])
     setDbHealth(null)
     setPing(null)
@@ -2020,10 +1714,10 @@ export default function RymonConnect() {
     setActiveTab('overview')
   }
 
-  // ── Web Control Hourly Rate Limiter (Max 3 different keys per hour for normal users) ──
+  // ── Key Inspection Navigation & Rate Limiter (Max 3 different keys per hour for portal users) ──
   const getControlledKeysThisHour = (): string[] => {
     try {
-      const username = currentUser?.username || 'streamer'
+      const username = currentUser?.username || 'portal'
       const raw = localStorage.getItem(`rymon_webctrl_keys_${username}`)
       if (!raw) return []
       const list: Array<{ key: string; timestamp: number }> = JSON.parse(raw)
@@ -2042,37 +1736,22 @@ export default function RymonConnect() {
     }
     const clean = targetKey.trim().toUpperCase()
 
-    // 1. Owner, Admin, and Resellers run on automatic VIP Realtime Render RAM bridge (<50ms) with zero limits
     if (isOwner || currentUser?.role === 'admin' || currentUser?.role === 'reseller') {
       setCurrentKey(clean)
       return true
     }
 
-    // 2. VIP Realtime keys have zero limits
-    const targetLicense = keysList.find((k) => k.license_key.toUpperCase() === clean)
-    const isVipKey = Boolean(
-      targetLicense?.plan_duration?.includes('[VIP]') ||
-      record?.streamer_name?.includes('VIP_REALTIME')
-    )
-    if (isVipKey) {
-      setCurrentKey(clean)
-      return true
-    }
-
-    // 3. Normal users: Check 1-hour distinct key limit (max 3)
-    const username = currentUser?.username || 'streamer'
+    const username = currentUser?.username || 'portal'
     const recentKeys = getControlledKeysThisHour()
 
-    // If already controlling this key in current hour window, allow
     if (recentKeys.includes(clean)) {
       setCurrentKey(clean)
       return true
     }
 
-    // If trying to control a 4th distinct key within 1 hour, block
     if (recentKeys.length >= 3) {
       showToast(
-        `⛔ HOURLY KEY LIMIT: Normal accounts can only control 3 different keys per hour. Active this hour: ${recentKeys.join(', ')}. Upgrade to VIP Realtime for unlimited keys.`
+        `⛔ HOURLY KEY LIMIT: Portal sessions can inspect up to 3 different keys per hour (${recentKeys.join(', ')}).`
       )
       return false
     }
@@ -2350,8 +2029,7 @@ export default function RymonConnect() {
         duration: genDuration,
         customPrefix: genCustomPrefix,
         devicesMax: genDevicesMax,
-        quantity: genQuantity,
-        isVipRealtime: false
+        quantity: genQuantity
       })
     } finally {
       setAuthLoading(false)
@@ -2548,7 +2226,7 @@ export default function RymonConnect() {
   }
 
   const formatDeliverySlip = (key: string, duration?: string, gameName?: string) => {
-    const cleanDuration = (duration || '30 Days').replace(' [VIP]', '').replace('[VIP]', '').trim()
+    const cleanDuration = (duration || '30 Days').trim()
     const cleanGame = gameName || 'Free Fire MAX'
     const matchedApp = registeredApps.find(
       (a) =>
@@ -2610,7 +2288,7 @@ export default function RymonConnect() {
     const nowStr = new Date().toLocaleString('en-IN')
     const header = [
       '======================================================',
-      '        ⚡ RYMON GHOST CONNECT VIP LICENSE KEYS       ',
+      '        ⚡ RYMON GHOST CONNECT LICENSE KEYS           ',
       '======================================================',
       `Batch Type   : ${label.toUpperCase()} (${keys.length} Key${keys.length > 1 ? 's' : ''})`,
       `Issued By    : @${currentUser?.username || 'debajoyti'}`,
@@ -2638,14 +2316,14 @@ export default function RymonConnect() {
       return
     }
     const msg = [
-      `⚡ *RYMON GHOST STREAMER VIP KEYS (${label.toUpperCase()})*`,
+      `⚡ *RYMON LICENSE KEYS (${label.toUpperCase()})*`,
       `👤 Seller: *@${currentUser?.username || 'debajoyti'}*`,
       `📦 Total Keys: *${keys.length}*`,
       `⏳ Status: *Starts on 1st APK Login*`,
       '',
       ...keys.map((k, idx) => `${idx + 1}. \`${k}\``),
       '',
-      `🌐 Web Remote Console: https://greenvest.shop/`
+      `🌐 License Portal: https://greenvest.shop/`
     ].join('\n')
     window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer')
   }
@@ -2658,7 +2336,7 @@ export default function RymonConnect() {
     pausedAt?: string | null
   ) => {
     if (status === 'BANNED') return '🚫 BANNED'
-    if (status === 'WAITING' || !expiresAt) return `🟡 ${planDuration ? planDuration.replace(' [VIP]', '') : 'Fresh'} (1st Login)`
+    if (status === 'WAITING' || !expiresAt) return `🟡 ${planDuration || 'Fresh'} (1st Login)`
     const pausedFlag = isLicenseEffectivelyPaused({ status, is_paused: isPaused })
     const diff = pausedFlag
       ? getEffectiveRemainingMs({ expires_at: expiresAt, status, is_paused: true, paused_at: pausedAt }) ?? 0
@@ -3107,14 +2785,9 @@ export default function RymonConnect() {
     if (res.success) {
       setKeysList((prev) =>
         prev.map((k) =>
-          k.license_key.toUpperCase() === clean ? { ...k, device_hwid: '', devices_used: 0 } : k
-        )
-      )
-      setStreamerControls((prev) =>
-        prev.map((c) =>
-          c.license_key.toUpperCase() === clean
-            ? { ...c, device_hwid: '', devices_used: 0, is_online: false }
-            : c
+          k.license_key.toUpperCase() === clean
+            ? { ...k, device_hwid: '', devices_used: 0, last_heartbeat: undefined }
+            : k
         )
       )
     }
@@ -3400,9 +3073,6 @@ export default function RymonConnect() {
           : k
       )
     )
-    if (record && record.license_key === keyString) {
-      setRecord((prev) => (prev ? { ...prev, is_paused: nextPaused } : null))
-    }
 
     setPauseLoadingKeys((prev) => new Set(prev).add(keyString))
 
@@ -3420,9 +3090,6 @@ export default function RymonConnect() {
             : k
         )
       )
-      if (record && record.license_key === keyString) {
-        setRecord((prev) => (prev ? { ...prev, is_paused: wasPaused } : null))
-      }
     }
 
     try {
@@ -3445,9 +3112,6 @@ export default function RymonConnect() {
         )
         if (currentKey === keyString && res.newExpiresAt) {
           setExpiryDate(new Date(res.newExpiresAt))
-        }
-        if (record && record.license_key === keyString) {
-          setRecord((prev) => (prev ? { ...prev, is_paused: res.is_paused } : null))
         }
       } else {
         revertPauseOptimistic()
@@ -3479,7 +3143,6 @@ export default function RymonConnect() {
         { is_paused: k.is_paused, paused_at: k.paused_at, status: k.status, expires_at: k.expires_at }
       ])
     )
-    const prevRecordPaused = record?.is_paused
 
     const restoreOptimisticPause = () => {
       if (licenseSnapshotSeqRef.current !== bulkSeq) return
@@ -3489,9 +3152,6 @@ export default function RymonConnect() {
           return prevSnap ? { ...k, ...prevSnap } : k
         })
       )
-      if (prevRecordPaused !== undefined) {
-        setRecord((prev) => (prev ? { ...prev, is_paused: prevRecordPaused } : null))
-      }
     }
 
     // 1. Optimistic bulk UI update (matches SQL: PAUSE skips unused WAITING keys; RESUME restores frozen remaining time)
@@ -3520,13 +3180,10 @@ export default function RymonConnect() {
         }
       })
     )
-    if (record) {
-      setRecord((prev) => (prev ? { ...prev, is_paused: pauseState } : null))
-    }
 
     const progressToken = canUseIsland
       ? startIslandProgress(pauseState ? 'Pausing Active Keys' : 'Resuming Paused Keys', {
-          detail: 'Syncing PostgreSQL licenses and live streamer daemons…',
+          detail: 'Syncing license database…',
           tone: pauseState ? 'warning' : 'info',
         })
       : undefined
@@ -3542,9 +3199,6 @@ export default function RymonConnect() {
         licenseSnapshotSeqRef.current += 1
         showToast(`⚡ ${res.message}`)
         refreshLicensesCommitted(currentUser)
-        if (record) {
-          setRecord((prev) => (prev ? { ...prev, is_paused: pauseState } : null))
-        }
       } else {
         restoreOptimisticPause()
         licenseSnapshotSeqRef.current += 1
@@ -3983,19 +3637,24 @@ export default function RymonConnect() {
     const scheduleNextExpiry = () => {
       let minRemainingMs = Infinity
       const now = Date.now()
-      const consider = (ctrl?: Partial<StreamerControlRecord> | null) => {
-        if (!ctrl || ctrl.is_online !== true || ctrl.is_paused === true || ctrl.is_active === false || !ctrl.last_heartbeat) {
-          return
+      for (const lic of keysList) {
+        if (
+          !lic ||
+          String(lic.status || '').toUpperCase() !== 'ACTIVE' ||
+          isLicenseEffectivelyPaused(lic) ||
+          isLicenseEffectivelyExpired(lic, now) ||
+          !String(lic.device_hwid || '').trim() ||
+          !lic.last_heartbeat
+        ) {
+          continue
         }
-        const hbMs = new Date(ctrl.last_heartbeat).getTime()
-        if (Number.isNaN(hbMs)) return
-        const remaining = hbMs + STREAMER_HEARTBEAT_TIMEOUT_MS - now
+        const hbMs = new Date(lic.last_heartbeat).getTime()
+        if (Number.isNaN(hbMs)) continue
+        const remaining = hbMs + KEY_HEARTBEAT_TIMEOUT_MS - now
         if (remaining >= 0 && remaining < minRemainingMs) {
           minRemainingMs = remaining
         }
       }
-      for (const c of streamerControls) consider(c)
-      consider(record)
       if (Number.isFinite(minRemainingMs)) {
         timerId = setTimeout(() => {
           setHeartbeatExpiryTick((t) => t + 1)
@@ -4017,27 +3676,21 @@ export default function RymonConnect() {
         document.removeEventListener('visibilitychange', handleVisibility)
       }
     }
-  }, [isAuthenticated, streamerControls, record, heartbeatExpiryTick])
+  }, [isAuthenticated, keysList, heartbeatExpiryTick])
 
-  // Live Online / Playing Now Set (requires fresh heartbeat within STREAMER_HEARTBEAT_TIMEOUT_MS)
+  // Live Online / Playing Now Set (computed directly from rymon_licenses.last_heartbeat within KEY_HEARTBEAT_TIMEOUT_MS)
   const onlineKeySet = useMemo(() => {
     void localTimeTicker
     void heartbeatExpiryTick
+    const now = Date.now()
     const set = new Set<string>()
-    for (const c of streamerControls) {
-      if (isStreamerKeyActivelyPlaying(c)) {
-        set.add(c.license_key.toUpperCase())
-      }
-    }
-    const normalizedSelectedKey = String(currentKey || '').trim().toUpperCase()
-    if (record && isStreamerKeyActivelyPlaying(record)) {
-      const recordKey = String(record.license_key || '').trim().toUpperCase()
-      if (recordKey && (!normalizedSelectedKey || recordKey === normalizedSelectedKey)) {
-        set.add(recordKey)
+    for (const k of keysList) {
+      if (isLicenseKeyActivelyPlaying(k, now)) {
+        set.add(String(k.license_key || '').trim().toUpperCase())
       }
     }
     return set
-  }, [streamerControls, record, currentKey, localTimeTicker, heartbeatExpiryTick])
+  }, [keysList, localTimeTicker, heartbeatExpiryTick])
 
   const debouncedSearchKeyQuery = useDebouncedValue(searchKeyQuery, 180)
   const debouncedSearchUserQuery = useDebouncedValue(searchUserQuery, 180)
@@ -4242,7 +3895,6 @@ export default function RymonConnect() {
     } else if (
       isAdmin &&
       ![
-        'remote',
         'overview',
         'generate',
         'keys',
@@ -4467,7 +4119,7 @@ export default function RymonConnect() {
                 <span style={styles.userRoleTag}>
                   {currentUser?.role === 'owner'
                     ? (currentUser.username?.toLowerCase() === 'debajoyti' ? 'ROOT OWNER' : 'OWNER')
-                    : (currentUser?.role ? currentUser.role.toUpperCase() : 'VIP')}
+                    : (currentUser?.role ? currentUser.role.toUpperCase() : 'PORTAL')}
                 </span>
               </div>
               <button
@@ -5234,7 +4886,7 @@ export default function RymonConnect() {
                     <span style={styles.activeDot} />{' '}
                     {currentUser?.role === 'owner'
                       ? (currentUser.username?.toLowerCase() === 'debajoyti' ? 'ROOT OWNER' : 'OWNER')
-                      : (currentUser?.role ? currentUser.role.toUpperCase() : 'VIP')}
+                      : (currentUser?.role ? currentUser.role.toUpperCase() : 'PORTAL')}
                   </div>
                 </div>
               </div>
@@ -6108,7 +5760,7 @@ export default function RymonConnect() {
                           fontWeight: 800
                         }}
                       >
-                        👑 CUSTOM VIP RATES ACTIVE
+                        👑 CUSTOM PARTNER RATES ACTIVE
                       </span>
                     )}
                     <div className="sg-balance-pill" style={styles.balancePill}>
@@ -6215,7 +5867,7 @@ export default function RymonConnect() {
                               permittedGenApps.map((app) => (
                                 <option key={app.id || app.name} value={app.name}>
                                   {app.icon || '🎮'} {app.name}{' '}
-                                  {isCanonicalFreeFireApp(app.name) ? '(Streamer & Remote)' : '(KeyAuth App)'}
+                                  {isCanonicalFreeFireApp(app.name) ? '(Primary KeyAuth App)' : '(KeyAuth App)'}
                                 </option>
                               ))
                             )}
@@ -7021,7 +6673,7 @@ export default function RymonConnect() {
                                   <span style={{ fontSize: '12px', fontWeight: 800, color: '#f8fafc' }}>{k.game}</span>
                                 </div>
                                 <div style={{ fontSize: '10px', color: '#64748b', marginTop: '2px' }}>
-                                  #{k.id} • @{k.creator_username} • {k.plan_duration?.replace(/\s*\[VIP\]/gi, '').trim()}
+                                  #{k.id} • @{k.creator_username} • {k.plan_duration}
                                 </div>
                               </div>
                               <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
@@ -7214,7 +6866,7 @@ export default function RymonConnect() {
                               </td>
                               <td style={styles.td}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                  <span style={styles.planBadge}>{k.plan_duration?.replace(/\s*\[VIP\]/gi, '').trim()}</span>
+                                  <span style={styles.planBadge}>{k.plan_duration}</span>
                                 </div>
                               </td>
                               <td style={styles.td}>
@@ -9287,7 +8939,7 @@ export default function RymonConnect() {
                           type="text"
                           value={refCustomCode}
                           onChange={(e) => setRefCustomCode(e.target.value.toUpperCase())}
-                          placeholder="e.g. RYMON-RESELLER-VIP (Blank for auto)"
+                          placeholder="e.g. RYMON-RESELLER-30D (Blank for auto)"
                           style={styles.keyInput}
                         />
                       </div>
@@ -10380,7 +10032,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                           type="text"
                           value={connectCustomAppName}
                           onChange={(e) => setConnectCustomAppName(e.target.value)}
-                          placeholder="e.g. Tool X, VIP Injector, BGMI Mod, Private Tool"
+                          placeholder="e.g. Tool X, BGMI Tool, CODM Mod, Private App"
                           style={{
                             ...styles.keyInput,
                             flex: 1,
@@ -12022,7 +11674,7 @@ else:
                           <div style={{ padding: '12px', background: 'rgba(5, 3, 11, 0.72)', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
                             <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Plan Duration</div>
                             <div style={{ fontSize: '13.5px', color: '#f8fafc', fontWeight: 800, marginTop: '4px' }}>
-                              {(targetLic?.plan_duration || '30 Days').replace(' [VIP]', '').replace('[VIP]', '')}
+                              {targetLic?.plan_duration || '30 Days'}
                             </div>
                           </div>
                           <div style={{ padding: '12px', background: 'rgba(5, 3, 11, 0.72)', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
@@ -13270,7 +12922,7 @@ else:
               >
                 <div>
                   <div style={{ fontSize: '13px', fontWeight: 700, color: appPermAllowFfMax ? '#fb923c' : '#94a3b8' }}>
-                    🔥 Free Fire MAX (Streamer &amp; Remote)
+                    🔥 Free Fire MAX (Primary App)
                   </div>
                   <div style={{ fontSize: '10.5px', color: '#64748b' }}>
                     Uncheck to restrict this account to custom KeyAuth apps only

@@ -18,10 +18,13 @@ export interface KeyMathLicenseShape {
   expires_at?: string | null
   plan_duration?: string
   devices_max?: number
+  device_hwid?: string | null
+  last_heartbeat?: string | null
 }
 
 const DAY_MS = 86400000
 const HOUR_MS = 3600000
+export const KEY_HEARTBEAT_TIMEOUT_MS = 90000 // 90 seconds grace window for mobile heartbeats
 
 /** True when a license row is currently frozen via flag or PAUSED status. */
 export function isLicenseEffectivelyPaused(lic?: KeyMathLicenseShape | null): boolean {
@@ -58,7 +61,25 @@ export function isLicenseEffectivelyExpired(
   return Number.isFinite(expMs) && expMs <= nowMs
 }
 
-/** Plans of 3 days or less (2 Hours, 1 Day, 3 Days, including [VIP]) are excluded from bulk time additions. */
+/**
+ * True when an activated, bound, non-paused, non-expired license sent a heartbeat within
+ * KEY_HEARTBEAT_TIMEOUT_MS. Uses rymon_licenses directly (no secondary control table).
+ */
+export function isLicenseKeyActivelyPlaying(
+  lic?: KeyMathLicenseShape | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (!lic) return false
+  if (String(lic.status || '').toUpperCase() !== 'ACTIVE') return false
+  if (isLicenseEffectivelyPaused(lic) || isLicenseEffectivelyExpired(lic, nowMs)) return false
+  if (!String(lic.device_hwid || '').trim()) return false
+  if (!lic.last_heartbeat) return false
+  const hbMs = new Date(lic.last_heartbeat).getTime()
+  if (!Number.isFinite(hbMs)) return false
+  return nowMs - hbMs <= KEY_HEARTBEAT_TIMEOUT_MS
+}
+
+/** Plans of 3 days or less (2 Hours, 1 Day, 3 Days) are excluded from bulk time additions. */
 export function isShortPlanExcludedFromBulk(planDuration?: string): boolean {
   return computeDurationMsFromPlan(planDuration || '1 Day') <= 3 * DAY_MS
 }
@@ -197,8 +218,6 @@ export function getEffectiveRemainingMs(
 export function addPlanDaysLabel(planDuration: string = '1 Day', addDays: number = 1): string {
   const plan = String(planDuration || '1 Day')
   const safeAddDays = Math.max(1, Math.floor(Number(addDays) || 1))
-  const isVip = /vip/i.test(plan)
-  const vipSuffix = isVip ? ' [VIP]' : ''
   const match = plan.match(/(\d+)/)
   const parsedNum = match ? parseInt(match[1], 10) : NaN
   const lower = plan.toLowerCase()
@@ -206,20 +225,20 @@ export function addPlanDaysLabel(planDuration: string = '1 Day', addDays: number
   if (lower.includes('hour')) {
     const currHours = Number.isFinite(parsedNum) ? parsedNum : 2
     const nextHours = currHours + safeAddDays * 24
-    return `${nextHours} Hours${vipSuffix}`
+    return `${nextHours} Hours`
   }
   if (lower.includes('month')) {
     const currMonths = Number.isFinite(parsedNum) ? parsedNum : 1
-    return `${currMonths * 30 + safeAddDays} Days${vipSuffix}`
+    return `${currMonths * 30 + safeAddDays} Days`
   }
   if (lower.includes('year')) {
     const currYears = Number.isFinite(parsedNum) ? parsedNum : 1
-    return `${currYears * 365 + safeAddDays} Days${vipSuffix}`
+    return `${currYears * 365 + safeAddDays} Days`
   }
 
   const currDays = Number.isFinite(parsedNum) ? parsedNum : 1
   const totalDays = currDays + safeAddDays
-  return `${totalDays} ${totalDays === 1 ? 'Day' : 'Days'}${vipSuffix}`
+  return `${totalDays} ${totalDays === 1 ? 'Day' : 'Days'}`
 }
 
 /** Parses duration milliseconds from any plan label (supports extended multi-day/hour plans). */
@@ -255,11 +274,9 @@ export function computeExtensionCost(params: {
   username?: string
   role?: string
   devicesMax?: number
-  planDuration?: string
   priceMap?: Record<string, number>
-  vipSurchargePercent?: number
 }): number {
-  const { days, username, role, devicesMax = 1, planDuration, priceMap, vipSurchargePercent = 50 } = params
+  const { days, username, role, devicesMax = 1, priceMap } = params
   const cleanUser = String(username || '').trim().toLowerCase()
   const cleanRole = String(role || '').trim().toLowerCase()
 
@@ -283,11 +300,6 @@ export function computeExtensionCost(params: {
   else {
     const dailyRate = map['1 Day'] ?? DEFAULT_KEY_PRICES['1 Day']
     unit = Math.round(dailyRate * safeDays)
-  }
-
-  if (/vip/i.test(String(planDuration || ''))) {
-    const surcharge = Math.max(0, Number(vipSurchargePercent ?? 50) || 0)
-    unit = Math.round(unit * (1 + surcharge / 100))
   }
 
   return Math.max(0, unit * devMult)
@@ -474,7 +486,6 @@ export interface RymonPermissionsMathShape {
   allow_multi_device?: boolean | null
   max_devices_override?: number | null
   max_bulk_override?: number | null
-  allow_web_remote?: boolean | null
 }
 
 export interface RymonAccountMathShape {

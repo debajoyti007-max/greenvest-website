@@ -2,6 +2,8 @@ import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   DEFAULT_KEY_PRICES as PROD_KEY_PRICES,
+  KEY_HEARTBEAT_TIMEOUT_MS,
+  isLicenseKeyActivelyPlaying,
   isLicenseEffectivelyPaused,
   isLicenseEffectivelyExpired,
   isShortPlanExcludedFromBulk,
@@ -51,38 +53,93 @@ describe('RYMON License Key Formats & Sanitization', () => {
   })
 })
 
-// 2. Streamer Control Telemetry Payload Validation
-describe('Streamer Control Telemetry Payload', () => {
-  function parseTelemetryTag(tag) {
-    const isVip = tag.includes('VIP')
-    const panelMatch = tag.match(/P:(\d+)/)
-    const enemiesMatch = tag.match(/E:(\d+)/)
-    const botsMatch = tag.match(/B:(\d+)/)
-
-    return {
-      isVip,
-      panelOn: panelMatch ? panelMatch[1] === '1' : false,
-      enemies: enemiesMatch ? parseInt(enemiesMatch[1], 10) : 0,
-      bots: botsMatch ? parseInt(botsMatch[1], 10) : 0,
-    }
-  }
-
-  test('Correctly parses composite telemetry tags', () => {
-    const tag = 'VIP|P:1|E:4|B:2'
-    const parsed = parseTelemetryTag(tag)
-    assert.equal(parsed.isVip, true)
-    assert.equal(parsed.panelOn, true)
-    assert.equal(parsed.enemies, 4)
-    assert.equal(parsed.bots, 2)
+// 2. Single-Table License Key Playback Heartbeat Validation (rymon_licenses)
+describe('Single-Table License Key Playback Heartbeat', () => {
+  test('KEY_HEARTBEAT_TIMEOUT_MS uses 90s Free Tier grace window', () => {
+    assert.equal(KEY_HEARTBEAT_TIMEOUT_MS, 90000)
   })
 
-  test('Handles standard telemetry tags', () => {
-    const tag = 'P:0|E:0|B:0'
-    const parsed = parseTelemetryTag(tag)
-    assert.equal(parsed.isVip, false)
-    assert.equal(parsed.panelOn, false)
-    assert.equal(parsed.enemies, 0)
-    assert.equal(parsed.bots, 0)
+  test('Identifies actively playing keys strictly from ACTIVE bound fresh heartbeats', () => {
+    const now = Date.UTC(2026, 11, 14, 12, 0, 0)
+    const freshHb = new Date(now - 30000).toISOString()
+    const staleHb = new Date(now - KEY_HEARTBEAT_TIMEOUT_MS - 1000).toISOString()
+    const futureExp = new Date(now + 86400000).toISOString()
+    const pastExp = new Date(now - 1000).toISOString()
+
+    // Active, HWID-bound, fresh heartbeat, valid expiry -> playing
+    assert.equal(
+      isLicenseKeyActivelyPlaying(
+        {
+          status: 'ACTIVE',
+          is_paused: false,
+          device_hwid: 'HWID-ABC-123',
+          last_heartbeat: freshHb,
+          expires_at: futureExp,
+        },
+        now
+      ),
+      true
+    )
+
+    // Boundary: exactly 90s ago -> still within grace window
+    assert.equal(
+      isLicenseKeyActivelyPlaying(
+        {
+          status: 'ACTIVE',
+          is_paused: false,
+          device_hwid: 'HWID-ABC-123',
+          last_heartbeat: new Date(now - KEY_HEARTBEAT_TIMEOUT_MS).toISOString(),
+          expires_at: futureExp,
+        },
+        now
+      ),
+      true
+    )
+
+    // Stale heartbeat (>90s), unbound HWID (reset), paused, expired, or banned -> offline
+    assert.equal(
+      isLicenseKeyActivelyPlaying(
+        { status: 'ACTIVE', device_hwid: 'HWID-ABC-123', last_heartbeat: staleHb, expires_at: futureExp },
+        now
+      ),
+      false
+    )
+    assert.equal(
+      isLicenseKeyActivelyPlaying(
+        { status: 'ACTIVE', device_hwid: '', last_heartbeat: freshHb, expires_at: futureExp },
+        now
+      ),
+      false
+    )
+    assert.equal(
+      isLicenseKeyActivelyPlaying(
+        { status: 'ACTIVE', is_paused: true, device_hwid: 'HWID-ABC-123', last_heartbeat: freshHb, expires_at: futureExp },
+        now
+      ),
+      false
+    )
+    assert.equal(
+      isLicenseKeyActivelyPlaying(
+        { status: 'PAUSED', device_hwid: 'HWID-ABC-123', last_heartbeat: freshHb, expires_at: futureExp },
+        now
+      ),
+      false
+    )
+    assert.equal(
+      isLicenseKeyActivelyPlaying(
+        { status: 'ACTIVE', device_hwid: 'HWID-ABC-123', last_heartbeat: freshHb, expires_at: pastExp },
+        now
+      ),
+      false
+    )
+    assert.equal(
+      isLicenseKeyActivelyPlaying(
+        { status: 'BANNED', device_hwid: 'HWID-ABC-123', last_heartbeat: freshHb, expires_at: futureExp },
+        now
+      ),
+      false
+    )
+    assert.equal(isLicenseKeyActivelyPlaying(null, now), false)
   })
 })
 
@@ -118,15 +175,13 @@ describe('Reseller Key Pricing & Margin Calculations', () => {
 describe('License Duration Extension & Wallet Credit Cut Engine', () => {
   const PRICE_MAP = PROD_KEY_PRICES
 
-  function calculateKeyExtensionCost(days, username, devicesMax = 1, role, planDuration) {
+  function calculateKeyExtensionCost(days, username, devicesMax = 1, role) {
     return computeExtensionCost({
       days,
       username,
       role,
       devicesMax,
-      planDuration,
-      priceMap: PRICE_MAP,
-      vipSurchargePercent: 50
+      priceMap: PRICE_MAP
     })
   }
 
@@ -672,10 +727,7 @@ describe('Session Persistence, Logout Integrity & Refresh Anti-Auto-Login', () =
 // 11. Cumulative License Key Duration Extension (Fresh vs Active Keys)
 describe('Cumulative License Key Duration Extension (Fresh vs Active Keys)', () => {
   function extendKeyDuration(license, daysToAdd) {
-    const currDays = parseInt(license.plan_duration?.match(/\d+/)?.[0] || '1', 10)
-    const totalDays = currDays + daysToAdd
-    const isVip = (license.plan_duration || '').includes('[VIP]')
-    const newPlan = `${totalDays} Days${isVip ? ' [VIP]' : ''}`
+    const newPlan = addPlanDaysLabel(license.plan_duration || '1 Day', daysToAdd)
 
     let newExpiresAt = null
     if (license.expires_at) {
@@ -698,25 +750,25 @@ describe('Cumulative License Key Duration Extension (Fresh vs Active Keys)', () 
   test('Fresh unactivated key cumulatively extends plan duration without starting timer', () => {
     const fresh7DayKey = {
       license_key: 'RYMON-TEST-FRESH',
-      plan_duration: '7 Days [VIP]',
+      plan_duration: '7 Days',
       expires_at: null,
       status: 'WAITING'
     }
 
     // Extend fresh 7-day key by 1 day
     const res1 = extendKeyDuration(fresh7DayKey, 1)
-    assert.equal(res1.plan_duration, '8 Days [VIP]')
+    assert.equal(res1.plan_duration, '8 Days')
     assert.equal(res1.expires_at, null)
     assert.equal(res1.isFresh, true)
 
     // Extend again by 3 days
     const res2 = extendKeyDuration(res1, 3)
-    assert.equal(res2.plan_duration, '11 Days [VIP]')
+    assert.equal(res2.plan_duration, '11 Days')
     assert.equal(res2.expires_at, null)
     assert.equal(res2.isFresh, true)
   })
 
-  test('Active ticking key correctly adds extension days onto expires_at', () => {
+  test('Active ticking key correctly adds extension days onto expires_at and strips legacy tags', () => {
     const now = Date.now()
     const activeKey = {
       license_key: 'RYMON-TEST-ACTIVE',
@@ -725,9 +777,9 @@ describe('Cumulative License Key Duration Extension (Fresh vs Active Keys)', () 
       status: 'ACTIVE'
     }
 
-    // Extend active key by 7 days
+    // Extend active key by 7 days (legacy [VIP] suffix is normalized away)
     const res = extendKeyDuration(activeKey, 7)
-    assert.equal(res.plan_duration, '14 Days [VIP]')
+    assert.equal(res.plan_duration, '14 Days')
     assert.notEqual(res.expires_at, null)
 
     const expectedMs = now + 12 * 86400000
@@ -802,28 +854,29 @@ describe('Real rymonKeyMath Production Parity Engine', () => {
     assert.equal(isBulkPauseEligible({ status: 'BANNED', is_paused: true, expires_at: futureExp }, false, nowMs), false)
   })
 
-  test('2 Hours plan extends cumulatively in Hours (no 2 Hours -> 3 Days inflation) and parses durations', () => {
+  test('2 Hours plan extends cumulatively in Hours and strips legacy VIP labels', () => {
     assert.equal(addPlanDaysLabel('2 Hours', 1), '26 Hours')
-    assert.equal(addPlanDaysLabel('2 Hours [VIP]', 3), '74 Hours [VIP]')
+    assert.equal(addPlanDaysLabel('2 Hours [VIP]', 3), '74 Hours')
     assert.equal(addPlanDaysLabel('15 Days', 3), '18 Days')
-    assert.equal(addPlanDaysLabel('30 Days [VIP]', 3), '33 Days [VIP]')
+    assert.equal(addPlanDaysLabel('30 Days [VIP]', 3), '33 Days')
 
     assert.equal(computeDurationMsFromPlan('26 Hours'), 26 * 3600000)
+    assert.equal(computeDurationMsFromPlan('18 Days'), 18 * 86400000)
     assert.equal(computeDurationMsFromPlan('18 Days [VIP]'), 18 * 86400000)
     assert.equal(computeDurationMsFromPlan('1 Month'), 30 * 86400000)
   })
 
-  test('computeExtensionCost handles owner roles, VIP +50% surcharge, and custom maps; prefix sanitizes safely', () => {
+  test('computeExtensionCost handles owner roles and standard device multipliers; prefix sanitizes safely', () => {
     assert.equal(computeExtensionCost({ days: 7, username: 'debajoyti', devicesMax: 5 }), 0)
     assert.equal(computeExtensionCost({ days: 7, username: 'ryzen', role: 'owner', devicesMax: 5 }), 0)
     assert.equal(
-      computeExtensionCost({ days: 7, username: 'any_owner', role: 'owner', devicesMax: 3, planDuration: '7 Days [VIP]' }),
+      computeExtensionCost({ days: 7, username: 'any_owner', role: 'owner', devicesMax: 3 }),
       0
     )
-    // Standard vs [VIP] (+50%): 7 Days base 100 -> VIP unit 150 -> * 2 devs = 300
+    // Standard pricing without VIP surcharge: 7 Days base 100 * 2 devices = 200
     assert.equal(
-      computeExtensionCost({ days: 7, username: 'reseller_sam', role: 'reseller', devicesMax: 2, planDuration: '7 Days [VIP]' }),
-      300
+      computeExtensionCost({ days: 7, username: 'reseller_sam', role: 'reseller', devicesMax: 2 }),
+      200
     )
     assert.equal(sanitizeLicensePrefix('---'), 'RYMON')
     assert.equal(sanitizeLicensePrefix('  vip$01 '), 'VIP01')

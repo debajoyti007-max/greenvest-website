@@ -27,7 +27,9 @@ import {
   getPermittedAppsForUser,
   formatUserAppAccessBadge,
   resolveUserLimits,
-  resolveEffectivePriceMap
+  resolveEffectivePriceMap,
+  KEY_HEARTBEAT_TIMEOUT_MS,
+  isLicenseKeyActivelyPlaying
 } from './rymonKeyMath.ts'
 
 export {
@@ -58,7 +60,9 @@ export {
   getPermittedAppsForUser,
   formatUserAppAccessBadge,
   resolveUserLimits,
-  resolveEffectivePriceMap
+  resolveEffectivePriceMap,
+  KEY_HEARTBEAT_TIMEOUT_MS,
+  isLicenseKeyActivelyPlaying
 }
 
 // ============================================================================
@@ -87,7 +91,6 @@ export interface RymonAccount {
     allow_custom_apps?: boolean
     allowed_apps?: string[]
     allow_multi_device?: boolean | null
-    allow_web_remote?: boolean | null
   }
   session_token?: string
   local_session_id?: string
@@ -115,30 +118,30 @@ const keyCommitTokens = new Map<string, number>()
 let cacheInvalidationEpoch = 0
 
 const MUTATION_INVALIDATIONS: Record<string, readonly string[]> = {
-  rpc_rymon_generate_key: ['licenses:', 'accounts:', 'accounts_raw:', 'activities:', 'streamer_controls:', 'db_health:'],
-  rpc_rymon_reset_hwid: ['licenses:', 'activities:', 'streamer_controls:'],
-  rpc_rymon_delete_single_key: ['licenses:', 'activities:', 'streamer_controls:', 'db_health:'],
-  rpc_rymon_bulk_delete_keys: ['licenses:', 'activities:', 'streamer_controls:', 'db_health:'],
-  rpc_rymon_ban_unban: ['licenses:', 'accounts:', 'accounts_raw:', 'activities:', 'streamer_controls:'],
-  rpc_rymon_extend_key: ['licenses:', 'accounts:', 'accounts_raw:', 'activities:', 'streamer_controls:'],
-  rpc_rymon_toggle_pause_key: ['licenses:', 'activities:', 'streamer_controls:'],
-  rpc_rymon_bulk_pause_keys: ['licenses:', 'activities:', 'streamer_controls:'],
-  rpc_rymon_bulk_reset_hwid: ['licenses:', 'activities:', 'streamer_controls:'],
-  rpc_rymon_bulk_extend_keys: ['licenses:', 'accounts:', 'accounts_raw:', 'activities:', 'streamer_controls:'],
-  rpc_rymon_grant_bonus_time: ['licenses:', 'activities:', 'streamer_controls:'],
-  rpc_rymon_bulk_grant_bonus_time: ['licenses:', 'activities:', 'streamer_controls:'],
-  rpc_rymon_self_reset_hwid: ['licenses:', 'activities:', 'streamer_controls:'],
-  rpc_rymon_verify_license: ['licenses:', 'streamer_controls:'],
+  rpc_rymon_generate_key: ['licenses:', 'accounts:', 'accounts_raw:', 'activities:', 'db_health:'],
+  rpc_rymon_reset_hwid: ['licenses:', 'activities:'],
+  rpc_rymon_delete_single_key: ['licenses:', 'activities:', 'db_health:'],
+  rpc_rymon_bulk_delete_keys: ['licenses:', 'activities:', 'db_health:'],
+  rpc_rymon_ban_unban: ['licenses:', 'accounts:', 'accounts_raw:', 'activities:'],
+  rpc_rymon_extend_key: ['licenses:', 'accounts:', 'accounts_raw:', 'activities:'],
+  rpc_rymon_toggle_pause_key: ['licenses:', 'activities:'],
+  rpc_rymon_bulk_pause_keys: ['licenses:', 'activities:'],
+  rpc_rymon_bulk_reset_hwid: ['licenses:', 'activities:'],
+  rpc_rymon_bulk_extend_keys: ['licenses:', 'accounts:', 'accounts_raw:', 'activities:'],
+  rpc_rymon_grant_bonus_time: ['licenses:', 'activities:'],
+  rpc_rymon_bulk_grant_bonus_time: ['licenses:', 'activities:'],
+  rpc_rymon_self_reset_hwid: ['licenses:', 'activities:'],
+  rpc_rymon_verify_license: ['licenses:'],
   rpc_rymon_transfer_balance: ['accounts:', 'accounts_raw:', 'activities:'],
   rpc_rymon_reset_password: ['accounts:', 'accounts_raw:', 'activities:'],
   rpc_rymon_update_permissions: ['accounts:', 'accounts_raw:', 'activities:', 'downline:'],
-  rpc_rymon_renew_subscription: ['accounts:', 'accounts_raw:', 'activities:', 'licenses:', 'streamer_controls:'],
-  rpc_rymon_delete_account: ['accounts:', 'accounts_raw:', 'activities:', 'downline:', 'licenses:', 'streamer_controls:', 'db_health:'],
+  rpc_rymon_renew_subscription: ['accounts:', 'accounts_raw:', 'activities:', 'licenses:'],
+  rpc_rymon_delete_account: ['accounts:', 'accounts_raw:', 'activities:', 'downline:', 'licenses:', 'db_health:'],
   rpc_rymon_create_referral: ['referrals:', 'accounts:', 'accounts_raw:', 'activities:'],
   rpc_rymon_register_with_referral: ['referrals:', 'accounts:', 'accounts_raw:', 'activities:'],
   rpc_rymon_delete_referral: ['referrals:', 'activities:'],
   rpc_rymon_set_system_config: ['pricing:', 'security_policy:', 'registered_apps:', 'referrals:'],
-  rpc_rymon_purge_expired_keys: ['licenses:', 'activities:', 'streamer_controls:', 'db_health:']
+  rpc_rymon_purge_expired_keys: ['licenses:', 'activities:', 'db_health:']
 }
 
 function getSessionScopeKey(): string {
@@ -367,54 +370,12 @@ export interface RymonActivity {
   created_at: string
 }
 
-export interface StreamerControlRecord {
-  license_key: string
-  streamer_name: string
-  game_name: string
-  device_hwid?: string
-  is_active: boolean
-  is_paused?: boolean
-  paused_at?: string | null   // DB-persisted freeze timestamp (device-agnostic)
-  is_online: boolean
-  last_heartbeat?: string
-  expires_at?: string
-  plan_duration?: string
-  creator?: string
-  devices_max?: number
-  devices_used?: number
-  aim_silent: boolean
-  hit_rate: number
-  ignore_knocked: boolean
-  show_aim_line: boolean
-  show_aim_fov: boolean
-  aim_fov: number
-  esp_box: boolean
-  esp_line: boolean
-  esp_skeleton: boolean
-  esp_name: boolean
-  esp_distance: boolean
-  esp_health: boolean
-  esp_count: boolean
-  esp_radar: boolean
-  speed_hack: boolean
-  speed_multiplier: number
-  ghost_hack: boolean
-  no_reload: boolean
-  no_recoil: boolean
-  theme_color_index: number
-  emergency_purge: boolean
-  in_game_panel?: boolean
-  enemies?: number
-  bots?: number
-  updated_at?: string
-}
-
 // Sovereign In-Memory Fallback Seed (Only genuine Root Owner)
 const SOVEREIGN_FALLBACK_ACCOUNTS: RymonAccount[] = [
   {
     id: '941a9e4e-e3cd-49de-8872-390cc7e4dcaf',
     username: 'debajoyti',
-    email: 'debajoyti@rymon.vip',
+    email: 'debajoyti@greenvest.shop',
     role: 'owner',
     balance: 999628429,
     uplink: 'SOVEREIGN_ROOT',
@@ -432,7 +393,7 @@ const SOVEREIGN_FALLBACK_ACCOUNTS: RymonAccount[] = [
   {
     id: 'b584a970-36b9-4dc1-bf32-a5f5950b42e9',
     username: 'RYZEN',
-    email: 'ryzen@rymon.vip',
+    email: 'ryzen@greenvest.shop',
     role: 'owner',
     balance: 999999,
     uplink: 'debajoyti',
@@ -463,31 +424,10 @@ export interface RymonReferral {
   created_at: string
 }
 
-export const STREAMER_HEARTBEAT_TIMEOUT_MS = 90000 // 90 seconds (generous grace period to prevent mobile network dropouts)
-
-export function isStreamerKeyActivelyPlaying(
-  ctrl?: Partial<StreamerControlRecord> | null
-): boolean {
-  if (!ctrl) return false
-  if (ctrl.is_online !== true || ctrl.is_paused === true || ctrl.is_active === false) {
-    return false
-  }
-  if (!ctrl.last_heartbeat) {
-    return false
-  }
-  const hbMs = new Date(ctrl.last_heartbeat).getTime()
-  if (Number.isNaN(hbMs)) return false
-  const now = Date.now()
-  const diff = now - hbMs
-  // If phone clock is slightly ahead of server/browser clock (diff < 0), it is clearly fresh/online
-  if (diff < 0) return true
-  return diff <= STREAMER_HEARTBEAT_TIMEOUT_MS
-}
-
 const SOVEREIGN_FALLBACK_REFERRALS: RymonReferral[] = [
   {
     id: 1,
-    code: 'RYMON-RES30D-VIP',
+    code: 'RYMON-RES30D-KEY',
     target_role: 'reseller',
     initial_balance: 5000,
     subscription_days: 30,
@@ -1310,98 +1250,6 @@ export async function fetchAllActivities(
   return cached.rows
 }
 
-export async function fetchAllStreamerControlsResult(
-  user?: RymonAccount | null,
-  force: boolean = false
-): Promise<{ rows: StreamerControlRecord[]; remoteOk: boolean }> {
-  if (user && user.role === 'streamer') return { rows: [], remoteOk: true }
-  const scope = getSessionScopeKey()
-  const userLower = String(user?.username || '').toLowerCase()
-  const roleKey = String(user?.role || 'owner').toLowerCase()
-  const isRootUser = !user || userLower === 'debajoyti'
-
-  const cached = await coalesceBackendRead<{ rows: StreamerControlRecord[]; remoteOk: boolean }>(
-    `streamer_controls:${scope}:${userLower || 'debajoyti'}:${roleKey}`,
-    2500,
-    async () => {
-      if (supabase) {
-        try {
-          const { data: rpcData, error: rpcErr } = await supabase.rpc('rpc_rymon_get_streamer_controls', {
-            p_session_token: getStoredSessionToken(),
-            p_limit: 250
-          })
-
-          if (!rpcErr && Array.isArray(rpcData)) {
-            return { rows: rpcData as unknown as StreamerControlRecord[], remoteOk: true }
-          }
-
-          let allowedDownlines: Set<string> | null = null
-          let downlineOk = true
-          let query = supabase
-            .from('rymon_streamer_controls')
-            .select('license_key, streamer_name, is_active, is_online, is_paused, last_heartbeat, creator, updated_at')
-            .order('updated_at', { ascending: false })
-            .limit(250)
-
-          if (!isRootUser) {
-            if (user.role === 'reseller') {
-              query = query.ilike('creator', userLower)
-            } else if (user.role === 'admin' || user.role === 'owner') {
-              const downlineRes = await getDownlineUsernamesWithStatus(user.username || '', true, force)
-              allowedDownlines = downlineRes.set
-              downlineOk = downlineRes.ok
-              const downlineArr = Array.from(allowedDownlines)
-              if (downlineArr.length > 0) {
-                query = query.in('creator', downlineArr)
-              } else {
-                query = query.ilike('creator', userLower)
-              }
-              if (user.role === 'owner') {
-                query = query.neq('creator', 'debajoyti')
-              }
-            }
-          }
-
-          const { data, error } = await query
-          if (!error && Array.isArray(data)) {
-            const rawRows = data as unknown as StreamerControlRecord[]
-            if (isRootUser) {
-              return { rows: rawRows, remoteOk: true }
-            }
-            if (user?.role === 'reseller') {
-              return {
-                rows: rawRows.filter((r) => (r.creator || '').toLowerCase() === userLower),
-                remoteOk: true
-              }
-            }
-            const downlineRes = allowedDownlines
-              ? { set: allowedDownlines, ok: downlineOk }
-              : await getDownlineUsernamesWithStatus(user?.username || '', true, force)
-            return {
-              rows: rawRows.filter((r) => {
-                const creator = (r.creator || '').toLowerCase()
-                return creator !== 'debajoyti' && downlineRes.set.has(creator)
-              }),
-              remoteOk: downlineRes.ok
-            }
-          }
-        } catch {}
-      }
-      return { rows: [], remoteOk: false }
-    },
-    force,
-    (res) => res.remoteOk
-  )
-
-  return {
-    rows: cached.rows.map((r) => ({
-      ...r,
-      is_online: isStreamerKeyActivelyPlaying(r)
-    })),
-    remoteOk: cached.remoteOk
-  }
-}
-
 // ============================================================================
 // 4B. DYNAMIC KEY PRICING ENGINE (GLOBAL DEFAULT + INDIVIDUAL USER RATES)
 // ============================================================================
@@ -1876,7 +1724,6 @@ export async function generateLicenseKeyBackend(params: {
   customPrefix?: string
   devicesMax?: number
   quantity?: number
-  isVipRealtime?: boolean
 }): Promise<{
   success: boolean
   key?: string
@@ -1902,7 +1749,6 @@ export async function generateLicenseKeyBackend(params: {
     35
 
   const isFf = isCanonicalFreeFireApp(game)
-  const isRealtime = false
   const policy = getSovereignSecurityPolicy()
   const appsList = await fetchRegisteredApps().catch(() => getLocalRegisteredApps())
   const limits = resolveUserLimits(creator, policy)
@@ -1930,28 +1776,6 @@ export async function generateLicenseKeyBackend(params: {
     }
   }
 
-  // 1B. Strict Role Permission Enforcement: VIP Web Remote Generation
-  if (isRealtime && creator.role !== 'owner') {
-    const isReseller = creator.role === 'reseller'
-    const isAdmin = creator.role === 'admin'
-    const userPerm = creator.permissions?.allow_web_remote
-    const vipAllowed =
-      userPerm !== undefined
-        ? Boolean(userPerm)
-        : isReseller
-        ? Boolean(policy.allow_reseller_web_remote ?? false)
-        : isAdmin
-        ? Boolean(policy.allow_admin_web_remote ?? true)
-        : false
-
-    if (!vipAllowed) {
-      return {
-        success: false,
-        error: `Permission Denied: Your account is locked to Standard APK keys only. Owner permission is required to generate VIP Web Remote keys.`
-      }
-    }
-  }
-
   // 1C. Strict Role & Per-User Device / Bulk Limits Enforcement
   if (safeDevices > limits.maxDevices) {
     return {
@@ -1966,13 +1790,8 @@ export async function generateLicenseKeyBackend(params: {
     }
   }
 
-  const surchargePercent = Math.max(0, Number(policy.vip_price_surcharge_percent ?? 50))
-  const unitPrice = isRealtime
-    ? Math.round(baseUnitPrice * (1 + surchargePercent / 100))
-    : baseUnitPrice
-  const singleKeyCost = unitPrice * safeDevices
+  const singleKeyCost = baseUnitPrice * safeDevices
   const totalCost = singleKeyCost * safeQuantity
-
 
   const prefix = sanitizeLicensePrefix(customPrefix)
   if (prefix.includes('MASTER') || prefix.includes('OWNER')) {
@@ -1981,11 +1800,11 @@ export async function generateLicenseKeyBackend(params: {
       error: 'Invalid custom prefix: MASTER and OWNER tokens are permanently disallowed.'
     }
   }
-  let gameTag = 'VIP'
+  let gameTag = 'APP'
   if (isFf) gameTag = 'FF'
   else {
     const clean = game.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
-    gameTag = clean.length >= 2 ? clean.substring(0, 2) : 'VIP'
+    gameTag = clean.length >= 2 ? clean.substring(0, 2) : 'APP'
   }
 
   const generatedKeys: string[] = []
@@ -2279,10 +2098,6 @@ export interface SovereignSecurityPolicy {
   allow_admin_custom_apps: boolean    // default true (Admins can generate custom app keys)
   reseller_max_devices_limit: number  // default 1 (Max devices allowed per key for resellers)
   reseller_max_bulk_limit: number     // default 10 (Max keys generated in one batch by reseller)
-  // Strict Reseller & Admin VIP Web Remote Generation Controls
-  allow_admin_web_remote?: boolean     // default true (Admins can generate VIP Web Remote keys)
-  allow_reseller_web_remote?: boolean  // default false (STRICT: Resellers restricted to Standard APK by default)
-  vip_price_surcharge_percent?: number // default 50 (+50% VIP Web Remote surcharge)
   // Role Device Lock & Trial Key Controls (persisted across sessions)
   admin_single_device_only?: boolean   // default false (when true, Admins limited to 1 device per key)
   allow_admin_trial_keys?: boolean     // default true (Admins allowed to mint 2 Hours trial keys)
@@ -2303,14 +2118,11 @@ const DEFAULT_SECURITY_POLICY: SovereignSecurityPolicy = {
   apk_latest_version: '2.4',
   apk_min_version: '2.4',
   apk_force_update: false,
-  apk_release_notes: 'v2.4 RYMON Sync: Instant Website Remote Hack Toggles + Live Heartbeat Engine',
+  apk_release_notes: 'v2.4 RYMON Sync: KeyAuth Hardware Binding & Live Heartbeat Engine',
   allow_reseller_custom_apps: false,
   allow_admin_custom_apps: true,
   reseller_max_devices_limit: 1,
   reseller_max_bulk_limit: 10,
-  allow_admin_web_remote: true,
-  allow_reseller_web_remote: false, // STRICT: Resellers locked to Standard APK by default
-  vip_price_surcharge_percent: 50,
   admin_single_device_only: false,
   allow_admin_trial_keys: true,
   allow_reseller_trial_keys: false
@@ -2321,6 +2133,10 @@ function normalizeSecurityPolicy(raw?: Partial<SovereignSecurityPolicy> | null):
     ...DEFAULT_SECURITY_POLICY,
     ...(raw && typeof raw === 'object' ? raw : {})
   }
+  const mergedRec = merged as unknown as Record<string, unknown>
+  delete mergedRec.allow_admin_web_remote
+  delete mergedRec.allow_reseller_web_remote
+  delete mergedRec.vip_price_surcharge_percent
   const hwidLimit = Number(merged.reseller_hwid_limit_per_day ?? 2)
   merged.reseller_hwid_limit_per_day = !Number.isFinite(hwidLimit) || hwidLimit <= 0 || hwidLimit >= 999 ? 0 : Math.floor(hwidLimit)
   const clientLimit = Number(merged.client_hwid_limit_per_day ?? 1)
@@ -2906,20 +2722,17 @@ export function calculateExtensionCost(
   username?: string,
   devicesMax: number = 1,
   role?: string,
-  planDuration?: string,
+  _planDuration?: string,
   game?: string
 ): number {
   if (!username && !role) return 0
   const map = getEffectivePriceMap(username, role, game)
-  const policy = getSovereignSecurityPolicy()
   return computeExtensionCost({
     days,
     username,
     role,
     devicesMax,
-    planDuration,
-    priceMap: map,
-    vipSurchargePercent: policy.vip_price_surcharge_percent ?? 50
+    priceMap: map
   })
 }
 
@@ -4803,7 +4616,7 @@ export async function registerWithReferral(
   const cleanUser = username.trim()
   const cleanPass = password.trim()
   const cleanRef = referralCode.trim().toUpperCase()
-  const cleanEmail = email && email.trim() ? email.trim() : `${cleanUser.toLowerCase()}@rymon.vip`
+  const cleanEmail = email && email.trim() ? email.trim() : `${cleanUser.toLowerCase()}@greenvest.shop`
 
   if (cleanUser.length < 3) {
     return { success: false, message: 'Username must be at least 3 characters' }

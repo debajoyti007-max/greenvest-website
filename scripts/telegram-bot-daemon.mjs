@@ -3,13 +3,7 @@ import path from 'path'
 import crypto from 'crypto'
 import { fileURLToPath } from 'url'
 import http from 'http'
-import ws from 'ws'
 import { createClient } from '@supabase/supabase-js'
-
-// Polyfill global WebSocket for Supabase Realtime across Node runtimes
-if (!globalThis.WebSocket) {
-  globalThis.WebSocket = ws
-}
 
 // Safely resolve secrets from environment variables or local .env (never expose or hardcode in git)
 const __filename = fileURLToPath(import.meta.url)
@@ -29,9 +23,8 @@ function resolveSecret(key, fallback = '') {
 }
 
 const BOT_TOKEN = resolveSecret('TELEGRAM_BOT_TOKEN') || resolveSecret('BOT_TOKEN')
-// Controlled mode: default to false to save Render free tier usage & focus 100% on Website RAM Bridge
+// Controlled mode: default to false to save Render free tier usage
 const ENABLE_TELEGRAM_BOT = (resolveSecret('ENABLE_TELEGRAM_BOT', 'false').toLowerCase() === 'true')
-const ENABLE_BLIND_KEEP_ALIVE = (resolveSecret('ENABLE_BLIND_KEEP_ALIVE', 'false').toLowerCase() === 'true')
 
 if (!BOT_TOKEN && ENABLE_TELEGRAM_BOT) {
   console.error('❌ [CRITICAL] Neither TELEGRAM_BOT_TOKEN nor BOT_TOKEN found in environment!')
@@ -47,139 +40,8 @@ if (!SUPABASE_SERVICE_KEY) {
 }
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {
-  auth: { persistSession: false },
-  realtime: { transport: ws }
+  auth: { persistSession: false }
 })
-
-// In-Memory VIP Realtime Bridge (Sub-50ms RAM latency, zero Supabase database load)
-const vipStates = new Map()
-
-function getVipState(key) {
-  const normKey = String(key || '').trim().toUpperCase()
-  if (!normKey) return null
-  if (!vipStates.has(normKey)) {
-    vipStates.set(normKey, {
-      license_key: normKey,
-      is_online: false,
-      is_paused: false,
-      is_active: false, // Default false until verified against database
-      status: 'WAITING',
-      expires_at: null,
-      _lastVerified: 0,
-      in_game_panel: true,
-      aim_silent: false,
-      hit_rate: 100,
-      ignore_knocked: false,
-      show_aim_line: false,
-      show_aim_fov: false,
-      aim_fov: 100.0,
-      esp_box: true,
-      esp_line: false,
-      esp_skeleton: false,
-      esp_name: false,
-      esp_distance: true,
-      esp_health: false,
-      esp_count: false,
-      esp_radar: false,
-      speed_hack: false,
-      speed_multiplier: 4.8,
-      ghost_hack: false,
-      no_reload: false,
-      no_recoil: false,
-      theme_color_index: 0,
-      enemies: 0,
-      bots: 0,
-      emergency_purge: false,
-      streamer_name: 'VIP|P:1|E:0|B:0',
-      last_heartbeat: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      version: 1,
-      _verGen: 0,
-      _dirty: false
-    })
-  }
-  return vipStates.get(normKey)
-}
-
-async function syncAndValidateVipLicense(normKey, state) {
-  const now = Date.now()
-  // Fast in-memory check (paused keys freeze timer until resumed)
-  if (!state.is_paused && state.expires_at) {
-    const expMs = new Date(state.expires_at).getTime()
-    if (!isNaN(expMs) && expMs <= now) {
-      state.is_active = false
-      state.is_paused = true
-      state.is_online = false
-      state.status = 'EXPIRED'
-      return state
-    }
-  }
-
-  // Supabase database verification if unverified or older than 3 minutes
-  if (!state._lastVerified || (now - state._lastVerified > 180000)) {
-    const startGen = state._verGen || 0
-    try {
-      const { data, error } = await supabase
-        .from('rymon_licenses')
-        .select('status, expires_at, is_paused, paused_at, creator_username, device_hwid')
-        .eq('license_key', normKey)
-        .maybeSingle()
-
-      if ((state._verGen || 0) !== startGen) {
-        return state
-      }
-      state._lastVerified = now
-
-      if (error || !data) {
-        state._notFound = true
-        state.is_active = false
-        state.is_paused = true
-        state.is_online = false
-        state.status = 'EXPIRED'
-      } else {
-        state._notFound = false
-        state._boundHwid = data.device_hwid || ''
-        state.status = data.status || 'ACTIVE'
-        state.expires_at = data.expires_at || null
-        if (data.creator_username) state.creator = data.creator_username
-        const expMs = data.expires_at ? new Date(data.expires_at).getTime() : 0
-        const pausedAtMs = data.paused_at ? new Date(data.paused_at).getTime() : NaN
-        const effectivelyPaused = Boolean(data.is_paused || data.status === 'PAUSED')
-        const pausedAndExpired =
-          effectivelyPaused && expMs > 0 && !isNaN(pausedAtMs) && expMs <= pausedAtMs
-
-        if (data.status === 'EXPIRED' || pausedAndExpired || (!effectivelyPaused && expMs > 0 && expMs <= now)) {
-          state.is_active = false
-          state.is_paused = true
-          state.is_online = false
-          state.status = 'EXPIRED'
-        } else if (data.status === 'BANNED') {
-          state.is_active = false
-          state.is_paused = true
-          state.is_online = false
-          state.status = 'BANNED'
-        } else if (effectivelyPaused) {
-          state.is_paused = true
-          state.is_active = false
-          state.is_online = false
-          state.status = 'PAUSED'
-        } else {
-          state.is_active = true
-          state.is_paused = false
-        }
-      }
-    } catch {
-      if (!state.is_paused && state.expires_at && new Date(state.expires_at).getTime() <= now) {
-        state.is_active = false
-        state.is_paused = true
-        state.is_online = false
-        state.status = 'EXPIRED'
-      }
-    }
-  }
-
-  return state
-}
 
 const ALLOWED_ORIGINS = new Set(
   [
@@ -277,86 +139,7 @@ async function verifyDaemonSessionOrSecret(req, payload = {}) {
   }
 }
 
-const VIP_BOOLEAN_FIELDS = new Set([
-  'is_online',
-  'is_paused',
-  'is_active',
-  'in_game_panel',
-  'aim_silent',
-  'ignore_knocked',
-  'show_aim_line',
-  'show_aim_fov',
-  'esp_box',
-  'esp_line',
-  'esp_skeleton',
-  'esp_name',
-  'esp_distance',
-  'esp_health',
-  'esp_count',
-  'esp_radar',
-  'speed_hack',
-  'ghost_hack',
-  'no_reload',
-  'no_recoil',
-  'emergency_purge'
-])
-
-const VIP_STAFF_ONLY_FIELDS = new Set(['is_paused', 'is_active', 'emergency_purge'])
-
-const VIP_NUMERIC_BOUNDS = {
-  hit_rate: [0, 100],
-  aim_fov: [10, 360],
-  speed_multiplier: [0.5, 10],
-  theme_color_index: [0, 10],
-  enemies: [0, 200],
-  bots: [0, 200]
-}
-
-function applySafeVipField(state, key, value, isStaffAuthenticated) {
-  if (typeof key !== 'string' || !key) return
-  if (VIP_STAFF_ONLY_FIELDS.has(key) && !isStaffAuthenticated) return
-  if (VIP_BOOLEAN_FIELDS.has(key)) {
-    state[key] = Boolean(value)
-    return
-  }
-  if (Object.hasOwn(VIP_NUMERIC_BOUNDS, key)) {
-    const num = Number(value)
-    if (Number.isFinite(num)) {
-      const [min, max] = VIP_NUMERIC_BOUNDS[key]
-      state[key] = Math.min(max, Math.max(min, num))
-    }
-    return
-  }
-  if (key === 'streamer_name' && typeof value === 'string') {
-    state.streamer_name = value.slice(0, 64)
-    if (state.streamer_name.includes('P:0')) state.in_game_panel = false
-    if (state.streamer_name.includes('P:1')) state.in_game_panel = true
-    const eMatch = state.streamer_name.match(/E:(\d+)/)
-    const bMatch = state.streamer_name.match(/B:(\d+)/)
-    if (eMatch) state.enemies = Math.min(200, parseInt(eMatch[1], 10))
-    if (bMatch) state.bots = Math.min(200, parseInt(bMatch[1], 10))
-  }
-}
-
-function sanitizeVipStateForResponse(state) {
-  const out = {}
-  for (const [k, v] of Object.entries(state)) {
-    if (!k.startsWith('_')) out[k] = v
-  }
-  return out
-}
-
-function normalizeHwidMatch(dbHwid, reqHwid) {
-  const cleanReq = String(reqHwid || '').trim().toLowerCase().replace(/^(android_id:|install_id:|boot_fallback:|hwid:|device:)/, '')
-  if (!cleanReq || !dbHwid) return false
-  return String(dbHwid)
-    .split('|')
-    .map((p) => p.trim().toLowerCase().replace(/^(android_id:|install_id:|boot_fallback:|hwid:|device:)/, ''))
-    .filter(Boolean)
-    .some((p) => p === cleanReq)
-}
-
-// Lightweight HTTP server for Render Cloud Web Service, Health Checks & VIP Bridge
+// Lightweight HTTP server for Render Cloud Web Service, Health Checks & Telegram Dispatch
 const PORT = parseInt(process.env.PORT, 10) || 10000
 const healthServer = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`)
@@ -368,137 +151,19 @@ const healthServer = http.createServer(async (req, res) => {
     return res.end()
   }
 
-  // 1. VIP Realtime State Query: GET /api/vip/state?key=RYMON-XXXX
-  if (req.method === 'GET' && pathname === '/api/vip/state') {
-    const key = urlObj.searchParams.get('key')
-    const normKey = String(key || '').trim().toUpperCase()
-    const state = getVipState(normKey)
-    if (!state) {
-      res.writeHead(400, corsHeaders)
-      return res.end(JSON.stringify({ ok: false, error: 'Missing key parameter' }))
-    }
-    await syncAndValidateVipLicense(normKey, state)
-    if (state._notFound) {
-      vipStates.delete(normKey)
-      res.writeHead(404, corsHeaders)
-      return res.end(JSON.stringify({ ok: false, error: 'License key not found' }))
-    }
-    res.writeHead(200, corsHeaders)
-    return res.end(JSON.stringify({ ok: true, state: sanitizeVipStateForResponse(state) }))
+  // Legacy VIP bridge endpoints retired (zero DB queries / zero RAM state)
+  if (pathname.startsWith('/api/vip/')) {
+    res.writeHead(410, corsHeaders)
+    return res.end(
+      JSON.stringify({
+        ok: false,
+        retired: true,
+        error: 'VIP Web Remote service has been retired. Use the /connect KeyAuth gateway.'
+      })
+    )
   }
 
-  // 2. VIP Realtime Patch: POST/PATCH /api/vip/patch
-  if ((req.method === 'POST' || req.method === 'PATCH') && pathname === '/api/vip/patch') {
-    try {
-      const payload = await readJsonBody(req)
-      const key = payload.license_key || payload.key || urlObj.searchParams.get('key')
-      const normKey = String(key || '').trim().toUpperCase()
-      const state = getVipState(normKey)
-      if (!state) {
-        res.writeHead(400, corsHeaders)
-        return res.end(JSON.stringify({ ok: false, error: 'Invalid or missing key' }))
-      }
-
-      await syncAndValidateVipLicense(normKey, state)
-      if (state._notFound) {
-        vipStates.delete(normKey)
-        res.writeHead(404, corsHeaders)
-        return res.end(JSON.stringify({ ok: false, error: 'License key not found' }))
-      }
-
-      const authRes = await verifyDaemonSessionOrSecret(req, payload)
-      const hwid = payload.hwid || payload.device_hwid || urlObj.searchParams.get('hwid')
-      const hwidAuthorized = Boolean(state._boundHwid && hwid && normalizeHwidMatch(state._boundHwid, hwid))
-      if (!authRes.ok && !hwidAuthorized) {
-        res.writeHead(401, corsHeaders)
-        return res.end(JSON.stringify({ ok: false, error: 'Unauthorized: Valid session or bound HWID required' }))
-      }
-
-      // Strict expiration / revocation protection: expired or banned keys cannot be enabled
-      if (state.status === 'EXPIRED' || state.status === 'BANNED' || (state.expires_at && new Date(state.expires_at).getTime() <= Date.now())) {
-        state.is_active = false
-        state.is_paused = true
-        state.is_online = false
-        state.status = state.status === 'BANNED' ? 'BANNED' : 'EXPIRED'
-        state.updated_at = new Date().toISOString()
-        res.writeHead(200, corsHeaders)
-        return res.end(JSON.stringify({ ok: true, state: sanitizeVipStateForResponse(state) }))
-      }
-
-      for (const [k, v] of Object.entries(payload)) {
-        applySafeVipField(state, k, v, authRes.ok)
-      }
-      state.last_heartbeat = new Date().toISOString()
-      state.updated_at = new Date().toISOString()
-      state.version = (state.version || 1) + 1
-      state._dirty = true
-
-      res.writeHead(200, corsHeaders)
-      return res.end(JSON.stringify({ ok: true, state: sanitizeVipStateForResponse(state) }))
-    } catch (err) {
-      res.writeHead(err.statusCode || 400, corsHeaders)
-      return res.end(JSON.stringify({ ok: false, error: err.message || 'Malformed JSON payload' }))
-    }
-  }
-
-  // 3. VIP Command Toggle: POST /api/vip/command
-  if (req.method === 'POST' && pathname === '/api/vip/command') {
-    try {
-      const payload = await readJsonBody(req)
-      const key = payload.key || payload.license_key
-      const normKey = String(key || '').trim().toUpperCase()
-      const state = getVipState(normKey)
-      if (!state) {
-        res.writeHead(400, corsHeaders)
-        return res.end(JSON.stringify({ ok: false, error: 'Invalid or missing key' }))
-      }
-
-      await syncAndValidateVipLicense(normKey, state)
-      if (state._notFound) {
-        vipStates.delete(normKey)
-        res.writeHead(404, corsHeaders)
-        return res.end(JSON.stringify({ ok: false, error: 'License key not found' }))
-      }
-
-      const authRes = await verifyDaemonSessionOrSecret(req, payload)
-      if (!authRes.ok) {
-        res.writeHead(401, corsHeaders)
-        return res.end(JSON.stringify({ ok: false, error: 'Unauthorized: Valid staff session required' }))
-      }
-
-      if (state.status === 'EXPIRED' || state.status === 'BANNED' || (state.expires_at && new Date(state.expires_at).getTime() <= Date.now())) {
-        state.is_active = false
-        state.is_paused = true
-        state.is_online = false
-        state.status = state.status === 'BANNED' ? 'BANNED' : 'EXPIRED'
-        res.writeHead(403, corsHeaders)
-        return res.end(JSON.stringify({ ok: false, error: 'License key has expired or is invalid.' }))
-      }
-
-      if (payload.toggle !== undefined) {
-        applySafeVipField(state, String(payload.toggle), payload.value, true)
-        if (payload.toggle === 'esp_radar') {
-          state.esp_count = Boolean(payload.value)
-        }
-      }
-      if (payload.patch && typeof payload.patch === 'object') {
-        for (const [k, v] of Object.entries(payload.patch)) {
-          applySafeVipField(state, k, v, true)
-        }
-      }
-      state.updated_at = new Date().toISOString()
-      state.version = (state.version || 1) + 1
-      state._dirty = true
-
-      res.writeHead(200, corsHeaders)
-      return res.end(JSON.stringify({ ok: true, state: sanitizeVipStateForResponse(state) }))
-    } catch (err) {
-      res.writeHead(err.statusCode || 400, corsHeaders)
-      return res.end(JSON.stringify({ ok: false, error: err.message || 'Malformed JSON payload' }))
-    }
-  }
-
-  // 4. Authenticated Telegram Owner Notification Relay (Locked to OWNER_CHAT_ID only)
+  // Authenticated Telegram Owner Notification Relay (Locked to OWNER_CHAT_ID only)
   if (req.method === 'POST' && pathname === '/api/telegram/dispatch') {
     try {
       const payload = await readJsonBody(req)
@@ -536,110 +201,21 @@ const healthServer = http.createServer(async (req, res) => {
     }
   }
 
-  // 5. Default Health Check
+  // Default Health Check
   res.writeHead(200, corsHeaders)
   res.end(
     JSON.stringify({
       status: 'online',
-      service: 'RYMON HIGH-SPEED VIP REALTIME BRIDGE (WEBSITE DEDICATED)',
+      service: 'RYMON TELEGRAM BOT & KEYAUTH RELAY',
       telegram_bot_responder: ENABLE_TELEGRAM_BOT ? 'active' : 'disabled',
-      mode: 'website_streamer_bridge',
-      active_vip_sessions: vipStates.size,
       uptime: Math.round(process.uptime()),
       timestamp: new Date().toISOString()
     })
   )
 })
 healthServer.listen(PORT, '0.0.0.0', () => {
-  console.log(`🌐 [Render Web Service] Health & VIP Realtime Bridge listening on 0.0.0.0:${PORT}`)
+  console.log(`🌐 [Render Web Service] Health & Telegram Relay listening on 0.0.0.0:${PORT}`)
 })
-
-// Gentle 60s background flush to Supabase for active VIP players (low DB load) + RAM Hygiene
-setInterval(async () => {
-  const now = Date.now()
-  for (const [key, state] of vipStates.entries()) {
-    // Proactive expiry detection: auto-freeze if key expired in the background
-    if (state.expires_at) {
-      const expMs = new Date(state.expires_at).getTime()
-      if (!isNaN(expMs) && expMs <= now && state.status !== 'EXPIRED') {
-        state.is_active = false
-        state.is_paused = true
-        state.is_online = false
-        state.status = 'EXPIRED'
-        state._dirty = true
-      }
-    }
-
-    if (state.is_online || state._dirty) {
-      try {
-        const telem = `VIP|P:${state.in_game_panel ? 1 : 0}|E:${state.enemies || 0}|B:${state.bots || 0}`
-        await supabase
-          .from('rymon_streamer_controls')
-          .update({
-            is_online: Boolean(state.is_online),
-            is_paused: Boolean(state.is_paused),
-            is_active: Boolean(state.is_active),
-            aim_silent: Boolean(state.aim_silent),
-            hit_rate: Number(state.hit_rate ?? 100),
-            aim_fov: Number(state.aim_fov ?? 100),
-            esp_box: Boolean(state.esp_box),
-            esp_line: Boolean(state.esp_line),
-            esp_skeleton: Boolean(state.esp_skeleton),
-            esp_name: Boolean(state.esp_name),
-            esp_distance: Boolean(state.esp_distance),
-            esp_health: Boolean(state.esp_health),
-            esp_count: Boolean(state.esp_count),
-            esp_radar: Boolean(state.esp_radar),
-            speed_hack: Boolean(state.speed_hack),
-            speed_multiplier: Number(state.speed_multiplier ?? 4.8),
-            ghost_hack: Boolean(state.ghost_hack),
-            no_reload: Boolean(state.no_reload),
-            no_recoil: Boolean(state.no_recoil),
-            theme_color_index: Number(state.theme_color_index ?? 0),
-            last_heartbeat: state.last_heartbeat || new Date().toISOString(),
-            streamer_name: telem,
-            updated_at: new Date().toISOString()
-          })
-          .eq('license_key', key)
-        state._dirty = false
-      } catch {}
-    }
-
-    // RAM Hygiene: Prune inactive keys older than 24h with zero unsaved changes to keep RAM < 40MB
-    if (!state._dirty && !state.is_online) {
-      const lastActive = state.updated_at ? new Date(state.updated_at).getTime() : 0
-      if (lastActive > 0 && now - lastActive > 24 * 60 * 60 * 1000) {
-        vipStates.delete(key)
-      }
-    }
-  }
-}, 60000)
-
-// Smart Adaptive Keep-Alive to preserve Render free tier usage
-// Blind pinging 24/7 wastes all 750 free hours. We ping ONLY when a streamer is actively online.
-if (process.env.RENDER_EXTERNAL_URL) {
-  const pingUrl = `${process.env.RENDER_EXTERNAL_URL.replace(/\/$/, '')}/health`
-  if (ENABLE_BLIND_KEEP_ALIVE) {
-    console.log(`⏱️ [Render Keep-Alive] Scheduled 10-minute blind self-ping: ${pingUrl}`)
-    setInterval(() => {
-      fetch(pingUrl).catch(() => {})
-    }, 10 * 60 * 1000)
-  } else {
-    console.log(`🌿 [Render Eco Mode] Adaptive Keep-Alive enabled. Pings only during active streamer gameplay.`)
-    setInterval(() => {
-      let hasActiveStreamer = false
-      for (const [, state] of vipStates.entries()) {
-        if (state.is_online) {
-          hasActiveStreamer = true
-          break
-        }
-      }
-      if (hasActiveStreamer) {
-        fetch(pingUrl).catch(() => {})
-      }
-    }, 10 * 60 * 1000)
-  }
-}
 
 const DEFAULT_PRICES = {
   '2 Hours': 15,
@@ -660,11 +236,20 @@ function formatDurationShort(ms) {
   return `${mins}m`
 }
 
-function isActivelyPlaying(ctrl) {
-  if (!ctrl || !ctrl.is_online || ctrl.is_paused || !ctrl.device_hwid) return false
-  if (!ctrl.last_heartbeat) return false
-  const ageMs = Date.now() - new Date(ctrl.last_heartbeat).getTime()
-  return ageMs >= -60000 && ageMs <= 75000
+const KEY_HEARTBEAT_TIMEOUT_MS = 90000
+
+function isActivelyPlaying(lic) {
+  if (!lic) return false
+  const st = String(lic.status || '').toUpperCase()
+  if (st !== 'ACTIVE' || lic.is_paused || !String(lic.device_hwid || '').trim()) return false
+  if (lic.expires_at) {
+    const expMs = new Date(lic.expires_at).getTime()
+    if (!Number.isNaN(expMs) && expMs <= Date.now()) return false
+  }
+  if (!lic.last_heartbeat) return false
+  const hbMs = new Date(lic.last_heartbeat).getTime()
+  if (Number.isNaN(hbMs)) return false
+  return Date.now() - hbMs <= KEY_HEARTBEAT_TIMEOUT_MS
 }
 
 function buildCustomerInlineKeyboard(isReseller, isOwner) {
@@ -889,7 +474,7 @@ async function grantResellerByChatId({
     const { data: regRes } = await supabase.rpc('rpc_rymon_register_account', {
       p_username: desiredUsername,
       p_password: generatedPassword,
-      p_email: `${desiredUsername}@rymon.vip`,
+      p_email: `${desiredUsername}@greenvest.shop`,
       p_role: 'reseller',
       p_initial_balance: addBal,
       p_uplink: 'debajoyti',
@@ -1036,17 +621,8 @@ async function handleKeyHwidReset(rawKey, isOwnerOverride, actorLabel, chatId = 
     .update({
       device_hwid: '',
       devices_used: 0,
+      last_heartbeat: null,
       status: nextStatus,
-      updated_at: nowIso
-    })
-    .eq('license_key', licRecord.license_key)
-
-  await supabase
-    .from('rymon_streamer_controls')
-    .update({
-      device_hwid: '',
-      devices_used: 0,
-      is_online: false,
       updated_at: nowIso
     })
     .eq('license_key', licRecord.license_key)
@@ -1093,7 +669,7 @@ async function processUpdate(upd) {
 
   const chatId = String(msg.chat.id)
   const senderFrom = cbq ? cbq.from : msg.from
-  const senderName = senderFrom?.first_name || msg.chat.title || 'VIP User'
+  const senderName = senderFrom?.first_name || msg.chat.title || 'Customer'
   const senderUser = senderFrom?.username ? `@${senderFrom.username}` : senderName
   const isOwnerChat = chatId === OWNER_CHAT_ID
 
@@ -1223,7 +799,7 @@ async function processUpdate(upd) {
       `• <code>/addbal &lt;CHAT_ID_OR_USER&gt; &lt;amount&gt;</code>`,
       `• <code>/renew &lt;CHAT_ID_OR_USER&gt; &lt;30d|60d&gt;</code>`,
       `• <code>/banuser &lt;CHAT_ID_OR_USER&gt;</code> | <code>/unbanuser &lt;CHAT_ID_OR_USER&gt;</code>`,
-      `• <code>/gen 1d|3d|7d|15d|30d|2h [vip]</code>`,
+      `• <code>/gen 1d|3d|7d|15d|30d|2h</code> [game]`,
       `• <code>/purgekeys [days]</code> — Clean expired short-term keys`,
       `• <code>/pause KEY</code> | <code>/resume KEY</code> | <code>/reset KEY</code>`
     ].join('\n')
@@ -1244,7 +820,7 @@ async function processUpdate(upd) {
       `📲 <b>RYMON STREAMER OFFICIAL APK (v4.2.1)</b>`,
       ``,
       `✨ <b>Architecture:</b> ARM64-v8a (Android 5.0 - 15+)`,
-      `🛡️ <b>Engine:</b> Safe Streamer Overlay + Realtime Cloud Telemetry`,
+      `🛡️ <b>Engine:</b> KeyAuth Hardware Binding &amp; Cloud Verification`,
       `⚡ <b>Auth:</b> Sovereign License Key System`,
       ``,
       `⬇️ <i>Contact @montage007pc to receive the latest release build APK directly in chat.</i>`
@@ -1380,8 +956,6 @@ async function processUpdate(upd) {
     if (lowerText.startsWith('/buy')) {
       const parts = text.split(/\s+/)
       const arg = (parts[1] || '1d').toLowerCase()
-      const isVipRequested = parts.some((p) => p.toLowerCase() === 'vip') || arg.includes('vip')
-      const cleanArg = arg.replace('vip', '')
       const qty = Math.min(10, Math.max(1, parseInt(parts[2] || '1') || 1))
       const durationMap = {
         '2h': '2 Hours',
@@ -1391,16 +965,15 @@ async function processUpdate(upd) {
         '15d': '15 Days',
         '30d': '30 Days'
       }
-      const rawDuration = durationMap[cleanArg] || durationMap[arg]
-      if (!rawDuration) {
+      const planDuration = durationMap[arg]
+      if (!planDuration) {
         await sendTelegramReply(
           chatId,
-          `ℹ️ <b>Usage:</b> Tap a Buy button below or send:\n<code>/buy 1d</code> (Standard) | <code>/buy 1d vip</code> (VIP Streamer)\n<code>/buy 3d</code> | <code>/buy 7d</code> | <code>/buy 30d</code>`,
+          `ℹ️ <b>Usage:</b> Tap a Buy button below or send:\n<code>/buy 1d</code> | <code>/buy 3d</code> | <code>/buy 7d</code> | <code>/buy 15d</code> | <code>/buy 30d</code>`,
           buildResellerInlineKeyboard(priceMap)
         )
         return
       }
-      const planDuration = isVipRequested ? `${rawDuration} [VIP]` : rawDuration
 
       if (activeAccount.status === 'BANNED') {
         await sendTelegramReply(chatId, `🚫 Your account is suspended and cannot generate keys.`)
@@ -1443,13 +1016,12 @@ async function processUpdate(upd) {
 
       const keyLines = generatedKeys.map((k, idx) => `${idx + 1}. <code>${k}</code>`).join('\n')
       const reply = [
-        `✅ <b>${isVipRequested ? '👑 VIP STREAMER' : '📱 STANDARD'} KEY PURCHASED &amp; GENERATED!</b>`,
+        `✅ <b>LICENSE KEY PURCHASED &amp; GENERATED!</b>`,
         ``,
         `🔑 <b>Tap Key to Copy:</b>`,
         keyLines,
         ``,
-        `• <b>Tier:</b> ${isVipRequested ? '👑 VIP Streamer (Web Remote Enabled)' : '📱 Standard (Zero-Lag Mobile APK)'}`,
-        `• <b>Game:</b> Free Fire`,
+        `• <b>Game:</b> Free Fire MAX`,
         `• <b>Plan:</b> ${planDuration} (Starts on 1st APK Login)`,
         `• <b>Cost Deducted:</b> ${activeAccount.role === 'owner' ? 'FREE (Owner)' : `₹${totalCost}`}`,
         `• <b>Remaining Wallet:</b> <b>${activeAccount.role === 'owner' ? '∞ UNLIMITED' : `₹${nextBalance.toLocaleString('en-IN')}`}</b>`
@@ -1573,9 +1145,12 @@ async function processUpdate(upd) {
       await sendTelegramReply(chatId, `ℹ️ Usage: <code>/check RYMON-XXXX-XXXX</code>`)
       return
     }
-    const [{ data: found }, { data: ctrl }, logMap] = await Promise.all([
-      supabase.from('rymon_licenses').select('license_key, status, game, plan_duration, creator_username, device_hwid, expires_at').ilike('license_key', queryKey).maybeSingle(),
-      supabase.from('rymon_streamer_controls').select('license_key, is_online, is_paused, device_hwid, last_heartbeat').ilike('license_key', queryKey).maybeSingle(),
+    const [{ data: found }, logMap] = await Promise.all([
+      supabase
+        .from('rymon_licenses')
+        .select('license_key, status, is_paused, paused_at, game, plan_duration, creator_username, device_hwid, expires_at, last_heartbeat')
+        .ilike('license_key', queryKey)
+        .maybeSingle(),
       getSystemConfigValue('hwid_reset_daily_log', {})
     ])
     if (!found) {
@@ -1585,7 +1160,7 @@ async function processUpdate(upd) {
     const exactKey = found.license_key.toUpperCase()
     const recent = (logMap[exactKey] || []).filter((ts) => Date.now() - Number(ts) < 86400000)
     const leftToday = Math.max(0, 2 - recent.length)
-    const playing = isActivelyPlaying(ctrl)
+    const playing = isActivelyPlaying(found)
     const isCreator =
       isOwnerChat ||
       Boolean(linkedReseller?.username && found.creator_username && linkedReseller.username.toLowerCase() === found.creator_username.toLowerCase())
@@ -1637,12 +1212,8 @@ async function processUpdate(upd) {
     }
 
     if (lowerText.startsWith('/status')) {
-      const [{ data: lics }, { data: ctrls }, { data: usrs }, bindings] = await Promise.all([
-        supabase.from('rymon_licenses').select('status, is_paused, paused_at, expires_at'),
-        supabase
-          .from('rymon_streamer_controls')
-          .select('license_key, is_online, is_paused, device_hwid, last_heartbeat')
-          .eq('is_online', true),
+      const [{ data: lics }, { data: usrs }, bindings] = await Promise.all([
+        supabase.from('rymon_licenses').select('status, is_paused, paused_at, expires_at, device_hwid, last_heartbeat'),
         supabase.from('rymon_accounts').select('id'),
         getSystemConfigValue('telegram_reseller_bindings', {})
       ])
@@ -1660,7 +1231,7 @@ async function processUpdate(upd) {
         }
         return Boolean(k.expires_at && new Date(k.expires_at).getTime() <= nowMs)
       }
-      const playingCount = (ctrls || []).filter((c) => isActivelyPlaying(c)).length
+      const playingCount = allLics.filter((k) => isActivelyPlaying(k)).length
       const unusedCount = allLics.filter((k) => k.status === 'WAITING').length
       const expiredCount = allLics.filter((k) => isRowExpired(k)).length
       const pausedCount = allLics.filter((k) => k.status !== 'BANNED' && (k.status === 'PAUSED' || k.is_paused) && !isRowExpired(k)).length
@@ -1712,11 +1283,15 @@ async function processUpdate(upd) {
     }
 
     if (lowerText.startsWith('/playing')) {
-      const { data: ctrls } = await supabase
-        .from('rymon_streamer_controls')
-        .select('license_key, is_online, is_paused, device_hwid, last_heartbeat, game_name, creator')
-        .eq('is_online', true)
-      const playingList = (ctrls || []).filter((c) => isActivelyPlaying(c))
+      const cutoffIso = new Date(Date.now() - KEY_HEARTBEAT_TIMEOUT_MS).toISOString()
+      const { data: activeLics } = await supabase
+        .from('rymon_licenses')
+        .select('license_key, status, is_paused, expires_at, device_hwid, last_heartbeat, game, creator_username')
+        .eq('status', 'ACTIVE')
+        .eq('is_paused', false)
+        .not('last_heartbeat', 'is', null)
+        .gte('last_heartbeat', cutoffIso)
+      const playingList = (activeLics || []).filter((l) => isActivelyPlaying(l))
       if (playingList.length === 0) {
         await sendTelegramReply(
           chatId,
@@ -1726,8 +1301,8 @@ async function processUpdate(upd) {
       } else {
         const listStr = playingList
           .map(
-            (c, idx) =>
-              `${idx + 1}. 🟢 <code>${c.license_key}</code> — ${c.game_name || 'Free Fire'} (@${c.creator || 'rymon'})`
+            (l, idx) =>
+              `${idx + 1}. 🟢 <code>${l.license_key}</code> — ${l.game || 'Free Fire MAX'} (@${l.creator_username || 'debajoyti'})`
           )
           .join('\n')
         await sendTelegramReply(
@@ -1751,19 +1326,12 @@ async function processUpdate(upd) {
       }
 
       let rawDuration = '1 Day'
-      let isVipRequested = false
       const gameWords = []
 
       for (let i = 1; i < parts.length; i++) {
         const p = parts[i]
         const lp = p.toLowerCase()
-        const cleanP = lp.replace('vip', '')
-        if (lp === 'vip') {
-          isVipRequested = true
-        } else if (durationMap[cleanP]) {
-          rawDuration = durationMap[cleanP]
-          if (lp.includes('vip')) isVipRequested = true
-        } else if (durationMap[lp]) {
+        if (durationMap[lp]) {
           rawDuration = durationMap[lp]
         } else {
           gameWords.push(p)
@@ -1773,62 +1341,30 @@ async function processUpdate(upd) {
       const rawGame = gameWords.join(' ').trim()
       const isFf = !rawGame || rawGame.toLowerCase().includes('free fire') || rawGame.toLowerCase() === 'ff'
       const finalGameName = isFf ? 'Free Fire MAX' : rawGame
-      const planDuration = isVipRequested ? `${rawDuration} [VIP]` : rawDuration
 
-      const gameTag = isFf
-        ? 'FF'
-        : (finalGameName.replace(/[^a-zA-Z0-9]/g, '').slice(0, 2).toUpperCase() || 'APP')
-
-      const b1 = generateCryptoSegment(4)
-      const b2 = generateCryptoSegment(4)
-      const newKey = `RYMON-${gameTag}-${b1}-${b2}`
-
-      const { error } = await supabase.from('rymon_licenses').insert({
-        license_key: newKey,
-        game: finalGameName,
-        plan_duration: planDuration,
-        creator_username: 'debajoyti',
-        devices_used: 0,
-        devices_max: 1,
-        device_hwid: '',
-        status: 'WAITING',
-        is_paused: false,
-        expires_at: null
+      const { data: genRes, error: genErr } = await supabase.rpc('rpc_rymon_generate_key', {
+        p_creator_username: 'debajoyti',
+        p_game: finalGameName,
+        p_plan: rawDuration,
+        p_custom_prefix: 'RYMON',
+        p_devices_max: 1,
+        p_quantity: 1
       })
 
-      if (!error) {
-        if (isFf && isVipRequested) {
-          await supabase.from('rymon_streamer_controls').upsert(
-            {
-              license_key: newKey,
-              game_name: finalGameName,
-              plan_duration: planDuration,
-              creator: 'debajoyti',
-              devices_max: 1,
-              devices_used: 0,
-              device_hwid: '',
-              is_active: true,
-              is_paused: false,
-              is_online: false,
-              updated_at: new Date().toISOString()
-            },
-            { onConflict: 'license_key' }
-          )
-        }
+      if (!genErr && genRes?.success && genRes?.key) {
         const reply = [
-          `✨ <b>NEW ${isVipRequested ? '👑 VIP STREAMER' : '📱 STANDARD'} KEY GENERATED!</b>`,
+          `✨ <b>NEW LICENSE KEY GENERATED!</b>`,
           ``,
           `🔑 <b>Tap to Copy Key:</b>`,
-          `<code>${newKey}</code>`,
+          `<code>${genRes.key}</code>`,
           ``,
-          `• <b>Tier:</b> ${isVipRequested ? '👑 VIP Streamer (Web Remote & Live Controls)' : '📱 Standard (Zero-Lag Mobile APK)'}`,
           `• <b>Game:</b> ${finalGameName}`,
-          `• <b>Duration:</b> ${planDuration} (Starts on 1st APK Login)`,
+          `• <b>Duration:</b> ${rawDuration} (Starts on 1st APK Login)`,
           `• <b>Devices:</b> 1 Device (Max 2 Self-Resets/Day)`
         ].join('\n')
         await sendTelegramReply(chatId, reply, buildOwnerInlineKeyboard())
       } else {
-        await sendTelegramReply(chatId, `❌ Failed to generate key: ${error.message}`)
+        await sendTelegramReply(chatId, `❌ Failed to generate key: ${genRes?.error || genErr?.message || 'Database error'}`)
       }
       return
     }
@@ -2082,20 +1618,6 @@ async function processUpdate(upd) {
         await sendTelegramReply(chatId, `❌ ${rpcRes?.message || rpcErr?.message || 'Failed to update key pause state.'}`)
         return
       }
-      const vipObj = getVipState(licRow.license_key)
-      if (vipObj) {
-        vipObj._verGen = (vipObj._verGen || 0) + 1
-        vipObj.is_paused = Boolean(rpcRes.is_paused)
-        vipObj.status = rpcRes.status || (rpcRes.is_paused ? 'PAUSED' : 'ACTIVE')
-        vipObj.is_active = rpcRes.status === 'ACTIVE'
-        if (rpcRes.new_expires_at !== undefined) {
-          vipObj.expires_at = rpcRes.new_expires_at
-        }
-        vipObj._lastVerified = 0
-        if (rpcRes.is_paused) {
-          vipObj.is_online = false
-        }
-      }
       const replyMsg = rpcRes.message || (wantPause
         ? `❄️ Key <code>${licRow.license_key}</code> PAUSED — Countdown timer frozen.`
         : `▶️ Key <code>${licRow.license_key}</code> RESUMED!`)
@@ -2119,7 +1641,6 @@ async function processUpdate(upd) {
         await sendTelegramReply(chatId, `❌ <b>Database Purge Failed:</b> ${data?.error || error?.message || 'Unknown error'}`)
       } else {
         const deletedKeys = data?.deleted_keys_count ?? 0
-        const deletedControls = data?.deleted_controls_count ?? 0
         const cutoff = data?.cutoff_timestamp
           ? new Date(data.cutoff_timestamp).toLocaleString('en-IN')
           : `${daysArg} days ago`
@@ -2128,7 +1649,6 @@ async function processUpdate(upd) {
           ``,
           `• <b>Retention Cutoff:</b> Older than ${daysArg} days (${cutoff})`,
           `• <b>Purged Expired Keys:</b> ${deletedKeys}`,
-          `• <b>Purged Orphaned Streamer Controls:</b> ${deletedControls}`,
           `• <b>Database Health:</b> 100% Optimized (Supabase Free Tier Clean)`
         ].join('\n')
         await sendTelegramReply(chatId, reply, buildOwnerInlineKeyboard())
@@ -2279,8 +1799,7 @@ async function registerBotCommands() {
 async function startDaemon() {
   if (!ENABLE_TELEGRAM_BOT) {
     console.log('⚡ [Senior Dev Optimization] Telegram Bot responder is OFF (ENABLE_TELEGRAM_BOT=false).')
-    console.log('🌐 [Render Web Service] Dedicated 100% to Website & Android Streamer VIP Realtime RAM Bridge.')
-    console.log('💡 Render hours preserved! DB polling loops halted.')
+    console.log('🌐 [Render Web Service] Lightweight KeyAuth relay active with zero DB polling loops.')
     return
   }
 
