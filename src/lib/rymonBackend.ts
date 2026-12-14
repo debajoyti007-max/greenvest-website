@@ -3,8 +3,12 @@ import {
   DEFAULT_KEY_PRICES,
   isLicenseEffectivelyPaused,
   isLicenseEffectivelyExpired,
+  isShortPlanExcludedFromBulk,
   isBulkExtendEligible,
+  isBulkBonusEligible,
+  isBulkPauseEligible,
   canExtendKeyByDays,
+  canBulkExtendKeyByDays,
   getEffectiveRemainingMs,
   addPlanDaysLabel,
   computeDurationMsFromPlan,
@@ -30,8 +34,12 @@ export {
   DEFAULT_KEY_PRICES,
   isLicenseEffectivelyPaused,
   isLicenseEffectivelyExpired,
+  isShortPlanExcludedFromBulk,
   isBulkExtendEligible,
+  isBulkBonusEligible,
+  isBulkPauseEligible,
   canExtendKeyByDays,
+  canBulkExtendKeyByDays,
   getEffectiveRemainingMs,
   addPlanDaysLabel,
   computeDurationMsFromPlan,
@@ -3622,30 +3630,28 @@ export async function bulkTogglePauseAllKeysBackend(
   const nowMs = Date.now()
   const max365DaysMs = nowMs + 365 * 86400000
   stored.forEach((l) => {
-    if (l.status !== 'BANNED' && !isLicenseEffectivelyExpired(l, nowMs)) {
-      const creator = String(l.creator_username || '').toLowerCase()
-      if (syncAllowed && !syncAllowed.has(creator)) return
-      if (!creatorFilter || creator === creatorFilter.toLowerCase()) {
-        const currentlyPaused = isLicenseEffectivelyPaused(l)
-        if (pauseState && !currentlyPaused) {
-          l.is_paused = true
-          l.paused_at = nowIso
-          l.status = 'PAUSED'
-          affected++
-        } else if (!pauseState && currentlyPaused) {
-          const pausedSinceMs = l.paused_at ? new Date(l.paused_at).getTime() : nowMs
-          const frozenMs = Math.max(0, nowMs - pausedSinceMs)
-          l.is_paused = false
-          l.paused_at = null
-          if (l.expires_at) {
-            const newExpMs = Math.min(new Date(l.expires_at).getTime() + frozenMs, max365DaysMs)
-            l.expires_at = new Date(newExpMs).toISOString()
-            l.status = newExpMs <= nowMs ? 'EXPIRED' : 'ACTIVE'
-          } else {
-            l.status = 'WAITING'
-          }
-          affected++
+    if (!isBulkPauseEligible(l, pauseState, nowMs)) return
+    const creator = String(l.creator_username || '').toLowerCase()
+    if (syncAllowed && !syncAllowed.has(creator)) return
+    if (!creatorFilter || creator === creatorFilter.toLowerCase()) {
+      if (pauseState) {
+        l.is_paused = true
+        l.paused_at = nowIso
+        l.status = 'PAUSED'
+        affected++
+      } else {
+        const pausedSinceMs = l.paused_at ? new Date(l.paused_at).getTime() : nowMs
+        const frozenMs = Math.max(0, nowMs - pausedSinceMs)
+        l.is_paused = false
+        l.paused_at = null
+        if (l.expires_at) {
+          const newExpMs = Math.min(new Date(l.expires_at).getTime() + frozenMs, max365DaysMs)
+          l.expires_at = new Date(newExpMs).toISOString()
+          l.status = newExpMs <= nowMs ? 'EXPIRED' : 'ACTIVE'
+        } else {
+          l.status = 'WAITING'
         }
+        affected++
       }
     }
   })
@@ -3705,17 +3711,28 @@ export async function bulkResetAllHwidBackend(
   }
 
   const stored = getStoredLicenses()
+  const nowMs = Date.now()
+  const allAccounts = getStoredAccounts()
+  const actorAcc = allAccounts.find((a) => (a.username || '').toLowerCase() === (actorUsername || '').trim().toLowerCase())
+  if (!isRootOwner && (!actorAcc || (actorAcc.role !== 'owner' && actorAcc.role !== 'admin'))) {
+    return { success: false, message: 'Permission Denied.' }
+  }
+  let resetCount = 0
   let syncAllowed: Set<string> | null = null
   if (!isRootOwner) {
-    syncAllowed = getDownlineUsernamesSync(actorUsername, getStoredAccounts(), true)
+    syncAllowed = getDownlineUsernamesSync(actorUsername, allAccounts, true)
     syncAllowed.delete('debajoyti')
   }
   stored.forEach((l) => {
+    if (l.status === 'BANNED' || isLicenseEffectivelyExpired(l, nowMs)) return
     const creator = String(l.creator_username || '').toLowerCase()
     if (syncAllowed && !syncAllowed.has(creator)) return
-    if (!creatorFilter || creator === creatorFilter.toLowerCase()) {
+    if (creatorFilter && creator !== creatorFilter.toLowerCase()) return
+    if (Number(l.devices_used || 0) > 0 || Boolean((l.device_hwid || '').trim())) {
       l.device_hwid = ''
       l.devices_used = 0
+      l.status = isLicenseEffectivelyPaused(l) ? 'PAUSED' : l.expires_at ? 'ACTIVE' : 'WAITING'
+      resetCount++
     }
   })
   saveStoredLicenses(stored)
@@ -3724,7 +3741,7 @@ export async function bulkResetAllHwidBackend(
     id: Date.now(),
     title: 'Global HWID Reset',
     event_type: 'BULK_HWID_RESET',
-    details: `Reset all HWID bindings by @${actorUsername}`,
+    details: `Reset ${resetCount} HWID binding(s) by @${actorUsername}`,
     actor_username: actorUsername,
     status: 'SUCCESS',
     created_at: nowIso
@@ -3733,15 +3750,16 @@ export async function bulkResetAllHwidBackend(
 
   return {
     success: true,
-    message: 'All hardware ID (HWID) bindings have been reset across keys.'
+    message: `Reset hardware ID (HWID) bindings across ${resetCount} bound key(s).`
   }
 }
 
 export async function bulkExtendAllKeysBackend(
   rawDays: number,
   actorUsername: string = 'debajoyti',
-  creatorFilter?: string
-): Promise<{ success: boolean; count: number; remainingBalance?: number; message: string }> {
+  creatorFilter?: string,
+  quoteGuard?: { targetKeys?: string[]; maxCost?: number }
+): Promise<{ success: boolean; count: number; remainingBalance?: number; quoteChanged?: boolean; message: string }> {
   let count = 0
   const rawNum = Math.floor(Number(rawDays) || 0)
   if (rawNum < 1) {
@@ -3760,20 +3778,41 @@ export async function bulkExtendAllKeysBackend(
 
   if (supabase) {
     try {
-      const { data: rpcRes, error: rpcErr } = await callSupabaseRpc('rpc_rymon_bulk_extend_keys', {
+      const rpcArgs: Record<string, unknown> = {
         p_days: days,
         p_actor_username: cleanActor,
         p_creator_filter: creatorFilter || null,
         p_session_token: getStoredSessionToken()
-      })
+      }
+      if (quoteGuard?.targetKeys) {
+        rpcArgs.p_target_keys = quoteGuard.targetKeys
+      }
+      if (quoteGuard?.maxCost !== undefined) {
+        rpcArgs.p_expected_max_cost = quoteGuard.maxCost
+      }
+      const { data: rpcRes, error: rpcErr } = await callSupabaseRpc('rpc_rymon_bulk_extend_keys', rpcArgs)
 
       if (rpcErr) {
+        const msg = String(rpcErr.message || '')
+        if ((rpcErr as { code?: string }).code === 'PGRST202' || msg.includes('Could not find the function')) {
+          return {
+            success: false,
+            count: 0,
+            message:
+              'Database RPC signature mismatch (PGRST202): run 20261214000000_fix_bulk_key_lifecycle_and_plan_filters.sql in Supabase SQL Editor, or reload the PostgREST schema cache if already applied.'
+          }
+        }
         return { success: false, count: 0, message: rpcErr.message || 'Database error during bulk extension.' }
       }
 
       if (rpcRes) {
         if (!rpcRes.success) {
-          return { success: false, count: 0, message: rpcRes.message || 'Failed to bulk extend keys.' }
+          return {
+            success: false,
+            count: 0,
+            quoteChanged: Boolean(rpcRes.quote_changed),
+            message: rpcRes.message || 'Failed to bulk extend keys.'
+          }
         }
 
         const remainingBalance = rpcRes.remaining_balance !== undefined ? Number(rpcRes.remaining_balance) : undefined
@@ -3808,10 +3847,20 @@ export async function bulkExtendAllKeysBackend(
     }
   }
 
+  const allAccounts = getStoredAccounts()
+  const actorRecord = allAccounts.find((a) => (a.username || '').toLowerCase() === cleanActor.toLowerCase())
+  if (!isRootOwner && (!actorRecord || (actorRecord.role !== 'owner' && actorRecord.role !== 'admin' && actorRecord.role !== 'reseller'))) {
+    return {
+      success: false,
+      count: 0,
+      message: 'Permission Denied.'
+    }
+  }
+
   const rawLicenses = getStoredLicenses()
   let syncAllowed: Set<string> | null = null
   if (!isRootOwner) {
-    syncAllowed = getDownlineUsernamesSync(cleanActor, getStoredAccounts(), true)
+    syncAllowed = getDownlineUsernamesSync(cleanActor, allAccounts, true)
     syncAllowed.delete('debajoyti')
   }
   const stored = rawLicenses.filter((l) => {
@@ -3820,17 +3869,38 @@ export async function bulkExtendAllKeysBackend(
   })
 
   const nowMs = Date.now()
-  const isPrivilegedOwner = isRootOwner || cleanActor.toLowerCase() === 'ryzen'
+  const isPrivilegedOwner = isRootOwner || cleanActor.toLowerCase() === 'ryzen' || actorRecord?.role === 'owner'
+  const quotedSet = quoteGuard?.targetKeys
+    ? new Set(quoteGuard.targetKeys.map((k) => String(k || '').trim().toUpperCase()).filter(Boolean))
+    : null
   const targetLicenses = stored.filter((l) => {
-    if (!canExtendKeyByDays(l, days, nowMs)) return false
+    if (quotedSet && !quotedSet.has(String(l.license_key || '').trim().toUpperCase())) return false
+    if (!canBulkExtendKeyByDays(l, days, nowMs)) return false
     if (creatorFilter && String(l.creator_username || '').toLowerCase() !== creatorFilter.toLowerCase()) return false
     return true
   })
+
+  if (quotedSet && targetLicenses.length !== quotedSet.size) {
+    return {
+      success: false,
+      count: 0,
+      quoteChanged: true,
+      message: 'Confirmed batch changed. Please re-open and confirm the updated batch.'
+    }
+  }
 
   if (!isPrivilegedOwner && targetLicenses.length > 0) {
     let totalCost = 0
     for (const l of targetLicenses) {
       totalCost += calculateExtensionCost(days, cleanActor, Number(l.devices_max || 1), undefined, l.plan_duration, l.game)
+    }
+    if (quoteGuard?.maxCost !== undefined && totalCost > quoteGuard.maxCost) {
+      return {
+        success: false,
+        count: 0,
+        quoteChanged: true,
+        message: `Batch cost changed to ₹${totalCost} (quoted ₹${quoteGuard.maxCost}). Please re-open and confirm the updated quote.`
+      }
     }
     const accounts = getStoredAccounts()
     const actorAcc = accounts.find((a) => (a.username || '').toLowerCase() === cleanActor.toLowerCase())
@@ -3847,12 +3917,10 @@ export async function bulkExtendAllKeysBackend(
   }
 
   targetLicenses.forEach((l) => {
+    if (!l.expires_at) return
     l.plan_duration = addPlanDaysLabel(l.plan_duration, days)
 
-    if (!l.expires_at) {
-      // Unactivated fresh key: keep timer unstarted until first login!
-      l.expires_at = null
-    } else if (isLicenseEffectivelyPaused(l)) {
+    if (isLicenseEffectivelyPaused(l)) {
       const remMs = getEffectiveRemainingMs(l, nowMs) ?? 0
       l.expires_at = new Date(Math.min(nowMs + remMs + msToAdd, max365DaysMs)).toISOString()
       l.paused_at = new Date(nowMs).toISOString()
@@ -3985,6 +4053,7 @@ export async function bulkGrantBonusTimeBackend(
 ): Promise<{
   success: boolean
   count: number
+  cappedCount?: number
   message: string
 }> {
   const cleanActor = actorUsername.trim()
@@ -4004,9 +4073,14 @@ export async function bulkGrantBonusTimeBackend(
         return { success: false, count: 0, message: error.message || 'Database error granting bulk bonus time.' }
       }
       if (data && typeof data === 'object') {
-        const res = data as { success: boolean; count: number; message: string }
+        const res = data as { success: boolean; count: number; capped_count?: number; message: string }
         if (res.success) {
-          return { success: true, count: res.count, message: res.message }
+          return {
+            success: true,
+            count: res.count,
+            cappedCount: res.capped_count !== undefined ? Number(res.capped_count) : undefined,
+            message: res.message
+          }
         }
         return { success: false, count: 0, message: res.message || 'Failed to grant bulk bonus' }
       }
@@ -4016,28 +4090,43 @@ export async function bulkGrantBonusTimeBackend(
     }
   }
 
-  // Fallback for offline: only target live ACTIVE & PAUSED keys (matches SQL)
+  // Fallback for offline: enforce staff role + downline scope + active/paused > 3 days (matches SQL)
+  const isRootOwner = cleanActor.toLowerCase() === 'debajoyti'
+  const allAccounts = getStoredAccounts()
+  const actorAcc = allAccounts.find((a) => (a.username || '').toLowerCase() === cleanActor.toLowerCase())
+  if (!isRootOwner && (!actorAcc || (actorAcc.role !== 'owner' && actorAcc.role !== 'admin' && actorAcc.role !== 'reseller'))) {
+    return { success: false, count: 0, message: 'Permission Denied.' }
+  }
+  let syncAllowed: Set<string> | null = null
+  if (!isRootOwner) {
+    syncAllowed = getDownlineUsernamesSync(cleanActor, allAccounts, true)
+    syncAllowed.delete('debajoyti')
+  }
+
   const stored = getStoredLicenses()
   const nowMs = Date.now()
   const max365DaysMs = nowMs + 365 * 86400000
   const bonusMs = bonusHours * 3600000
   let affected = 0
+  let cappedCount = 0
   stored.forEach((l) => {
-    if (
-      (l.status === 'ACTIVE' || l.status === 'PAUSED') &&
-      l.expires_at &&
-      !isLicenseEffectivelyExpired(l, nowMs)
-    ) {
-      if (creatorFilter && String(l.creator_username || '').toLowerCase() !== creatorFilter.toLowerCase()) return
+    const creator = String(l.creator_username || '').toLowerCase()
+    if (syncAllowed && !syncAllowed.has(creator)) return
+    if (creatorFilter && creator !== creatorFilter.toLowerCase()) return
+    if (isBulkBonusEligible(l, nowMs)) {
       if (isLicenseEffectivelyPaused(l)) {
         const remMs = getEffectiveRemainingMs(l, nowMs) ?? 0
-        l.expires_at = new Date(Math.min(nowMs + remMs + bonusMs, max365DaysMs)).toISOString()
+        const rawNext = nowMs + remMs + bonusMs
+        if (rawNext > max365DaysMs) cappedCount++
+        l.expires_at = new Date(Math.min(rawNext, max365DaysMs)).toISOString()
         l.paused_at = new Date(nowMs).toISOString()
         l.is_paused = true
         l.status = 'PAUSED'
-      } else {
+      } else if (l.expires_at) {
         const base = Math.max(nowMs, new Date(l.expires_at).getTime())
-        l.expires_at = new Date(Math.min(base + bonusMs, max365DaysMs)).toISOString()
+        const rawNext = base + bonusMs
+        if (rawNext > max365DaysMs) cappedCount++
+        l.expires_at = new Date(Math.min(rawNext, max365DaysMs)).toISOString()
         l.status = 'ACTIVE'
       }
       l.updated_at = new Date(nowMs).toISOString()
@@ -4045,10 +4134,12 @@ export async function bulkGrantBonusTimeBackend(
     }
   })
   saveStoredLicenses(stored)
+  const capSuffix = cappedCount > 0 ? ` (${cappedCount} capped at 365d limit)` : ''
   return {
     success: true,
     count: affected,
-    message: `🎁 Granted +${bonusHours} hrs bonus to ${affected} key(s)!`
+    cappedCount,
+    message: `🎁 Granted +${bonusHours} hrs bonus to ${affected} key(s) with plans > 3 days!${capSuffix}`
   }
 }
 

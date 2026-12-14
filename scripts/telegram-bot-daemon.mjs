@@ -94,6 +94,7 @@ function getVipState(key) {
       last_heartbeat: new Date().toISOString(),
       updated_at: new Date().toISOString(),
       version: 1,
+      _verGen: 0,
       _dirty: false
     })
   }
@@ -102,8 +103,8 @@ function getVipState(key) {
 
 async function syncAndValidateVipLicense(normKey, state) {
   const now = Date.now()
-  // Fast in-memory check
-  if (state.expires_at) {
+  // Fast in-memory check (paused keys freeze timer until resumed)
+  if (!state.is_paused && state.expires_at) {
     const expMs = new Date(state.expires_at).getTime()
     if (!isNaN(expMs) && expMs <= now) {
       state.is_active = false
@@ -116,13 +117,17 @@ async function syncAndValidateVipLicense(normKey, state) {
 
   // Supabase database verification if unverified or older than 3 minutes
   if (!state._lastVerified || (now - state._lastVerified > 180000)) {
+    const startGen = state._verGen || 0
     try {
       const { data, error } = await supabase
         .from('rymon_licenses')
-        .select('status, expires_at, is_paused, creator_username, device_hwid')
+        .select('status, expires_at, is_paused, paused_at, creator_username, device_hwid')
         .eq('license_key', normKey)
         .maybeSingle()
 
+      if ((state._verGen || 0) !== startGen) {
+        return state
+      }
       state._lastVerified = now
 
       if (error || !data) {
@@ -138,8 +143,12 @@ async function syncAndValidateVipLicense(normKey, state) {
         state.expires_at = data.expires_at || null
         if (data.creator_username) state.creator = data.creator_username
         const expMs = data.expires_at ? new Date(data.expires_at).getTime() : 0
+        const pausedAtMs = data.paused_at ? new Date(data.paused_at).getTime() : NaN
+        const effectivelyPaused = Boolean(data.is_paused || data.status === 'PAUSED')
+        const pausedAndExpired =
+          effectivelyPaused && expMs > 0 && !isNaN(pausedAtMs) && expMs <= pausedAtMs
 
-        if (data.status === 'EXPIRED' || (expMs > 0 && expMs <= now)) {
+        if (data.status === 'EXPIRED' || pausedAndExpired || (!effectivelyPaused && expMs > 0 && expMs <= now)) {
           state.is_active = false
           state.is_paused = true
           state.is_online = false
@@ -149,16 +158,18 @@ async function syncAndValidateVipLicense(normKey, state) {
           state.is_paused = true
           state.is_online = false
           state.status = 'BANNED'
-        } else if (data.is_paused) {
+        } else if (effectivelyPaused) {
           state.is_paused = true
           state.is_active = false
+          state.is_online = false
+          state.status = 'PAUSED'
         } else {
           state.is_active = true
           state.is_paused = false
         }
       }
     } catch {
-      if (state.expires_at && new Date(state.expires_at).getTime() <= now) {
+      if (!state.is_paused && state.expires_at && new Date(state.expires_at).getTime() <= now) {
         state.is_active = false
         state.is_paused = true
         state.is_online = false
@@ -1627,7 +1638,7 @@ async function processUpdate(upd) {
 
     if (lowerText.startsWith('/status')) {
       const [{ data: lics }, { data: ctrls }, { data: usrs }, bindings] = await Promise.all([
-        supabase.from('rymon_licenses').select('status, is_paused'),
+        supabase.from('rymon_licenses').select('status, is_paused, paused_at, expires_at'),
         supabase
           .from('rymon_streamer_controls')
           .select('license_key, is_online, is_paused, device_hwid, last_heartbeat')
@@ -1636,11 +1647,24 @@ async function processUpdate(upd) {
         getSystemConfigValue('telegram_reseller_bindings', {})
       ])
       const allLics = lics || []
+      const nowMs = Date.now()
+      const isRowExpired = (k) => {
+        const st = String(k.status || '').toUpperCase()
+        if (st === 'EXPIRED') return true
+        if (st === 'BANNED' || st === 'WAITING') return false
+        if (k.is_paused || st === 'PAUSED') {
+          if (k.paused_at && k.expires_at) {
+            return new Date(k.expires_at).getTime() <= new Date(k.paused_at).getTime()
+          }
+          return false
+        }
+        return Boolean(k.expires_at && new Date(k.expires_at).getTime() <= nowMs)
+      }
       const playingCount = (ctrls || []).filter((c) => isActivelyPlaying(c)).length
       const unusedCount = allLics.filter((k) => k.status === 'WAITING').length
-      const activeCount = allLics.filter((k) => k.status === 'ACTIVE').length
-      const pausedCount = allLics.filter((k) => k.status === 'PAUSED' || k.is_paused).length
-      const expiredCount = allLics.filter((k) => k.status === 'EXPIRED').length
+      const expiredCount = allLics.filter((k) => isRowExpired(k)).length
+      const pausedCount = allLics.filter((k) => k.status !== 'BANNED' && (k.status === 'PAUSED' || k.is_paused) && !isRowExpired(k)).length
+      const activeCount = allLics.filter((k) => k.status === 'ACTIVE' && !k.is_paused && !isRowExpired(k)).length
       const reply = [
         `📊 <b>RYMON OFFICIAL — LIVE PLATFORM STATUS</b>`,
         ``,
@@ -2013,26 +2037,66 @@ async function processUpdate(upd) {
       }
       const { data: licRow } = await supabase
         .from('rymon_licenses')
-        .select('license_key, expires_at')
+        .select('license_key, status, is_paused, paused_at, expires_at')
         .ilike('license_key', targetKey)
         .maybeSingle()
       if (!licRow) {
         await sendTelegramReply(chatId, `❌ Key <code>${targetKey}</code> not found.`)
         return
       }
-      const { data: rpcRes } = await supabase.rpc('rpc_rymon_toggle_pause_key', {
+      const currentlyPaused = Boolean(licRow.is_paused || licRow.status === 'PAUSED')
+      const nowMs = Date.now()
+      const licExpMs = licRow.expires_at ? new Date(licRow.expires_at).getTime() : NaN
+      const licPausedAtMs = licRow.paused_at ? new Date(licRow.paused_at).getTime() : NaN
+      const isRowExpired =
+        licRow.status === 'EXPIRED' ||
+        (currentlyPaused && !isNaN(licExpMs) && !isNaN(licPausedAtMs) && licExpMs <= licPausedAtMs) ||
+        (!currentlyPaused && licRow.status !== 'BANNED' && licRow.status !== 'WAITING' && !isNaN(licExpMs) && licExpMs <= nowMs)
+
+      if (licRow.status === 'BANNED') {
+        await sendTelegramReply(chatId, `🚫 Cannot pause or resume BANNED key <code>${licRow.license_key}</code>.`)
+        return
+      }
+      if (isRowExpired) {
+        await sendTelegramReply(chatId, `🔴 Cannot pause or resume EXPIRED key <code>${licRow.license_key}</code>.`)
+        return
+      }
+      if (wantPause && (licRow.status === 'WAITING' || !licRow.expires_at)) {
+        await sendTelegramReply(chatId, `🟡 Key <code>${licRow.license_key}</code> is unused (WAITING). Wait until first login before pausing.`)
+        return
+      }
+      if (wantPause && currentlyPaused) {
+        await sendTelegramReply(chatId, `❄️ Key <code>${licRow.license_key}</code> is already PAUSED.`)
+        return
+      }
+      if (!wantPause && !currentlyPaused) {
+        await sendTelegramReply(chatId, `▶️ Key <code>${licRow.license_key}</code> is not paused.`)
+        return
+      }
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_rymon_toggle_pause_key', {
         p_license_key: licRow.license_key,
-        p_requester: 'debajoyti'
+        p_requester: 'debajoyti',
+        p_expected_paused: wantPause
       })
+      if (rpcErr || !rpcRes?.success) {
+        await sendTelegramReply(chatId, `❌ ${rpcRes?.message || rpcErr?.message || 'Failed to update key pause state.'}`)
+        return
+      }
       const vipObj = getVipState(licRow.license_key)
       if (vipObj) {
-        vipObj.is_paused = wantPause
+        vipObj._verGen = (vipObj._verGen || 0) + 1
+        vipObj.is_paused = Boolean(rpcRes.is_paused)
+        vipObj.status = rpcRes.status || (rpcRes.is_paused ? 'PAUSED' : 'ACTIVE')
+        vipObj.is_active = rpcRes.status === 'ACTIVE'
+        if (rpcRes.new_expires_at !== undefined) {
+          vipObj.expires_at = rpcRes.new_expires_at
+        }
         vipObj._lastVerified = 0
-        if (wantPause) {
+        if (rpcRes.is_paused) {
           vipObj.is_online = false
         }
       }
-      const replyMsg = rpcRes?.message || (wantPause
+      const replyMsg = rpcRes.message || (wantPause
         ? `❄️ Key <code>${licRow.license_key}</code> PAUSED — Countdown timer frozen.`
         : `▶️ Key <code>${licRow.license_key}</code> RESUMED!`)
       await sendTelegramReply(chatId, replyMsg)
@@ -2041,13 +2105,18 @@ async function processUpdate(upd) {
 
     if (lowerText.startsWith('/purgekeys') || lowerText.startsWith('/clean')) {
       const parts = text.split(/\s+/)
-      const daysArg = parseInt(parts[1] || '60') || 60
+      const rawDaysArg = parts[1] !== undefined ? parts[1].trim() : undefined
+      if (rawDaysArg !== undefined && (!/^[1-9]\d{0,4}$/.test(rawDaysArg) || parseInt(rawDaysArg, 10) > 36500)) {
+        await sendTelegramReply(chatId, `❌ <b>Invalid retention days.</b> Use a positive integer between <code>1</code> and <code>36500</code>, e.g. <code>/purgekeys 60</code>.`)
+        return
+      }
+      const daysArg = rawDaysArg !== undefined ? parseInt(rawDaysArg, 10) : 60
       const { data, error } = await supabase.rpc('rpc_rymon_purge_expired_keys', {
         p_days_retention: daysArg,
-        p_actor_username: 'telegram_owner'
+        p_actor_username: 'debajoyti'
       })
-      if (error) {
-        await sendTelegramReply(chatId, `❌ <b>Database Purge Failed:</b> ${error.message}`)
+      if (error || !data?.success) {
+        await sendTelegramReply(chatId, `❌ <b>Database Purge Failed:</b> ${data?.error || error?.message || 'Unknown error'}`)
       } else {
         const deletedKeys = data?.deleted_keys_count ?? 0
         const deletedControls = data?.deleted_controls_count ?? 0
@@ -2058,7 +2127,7 @@ async function processUpdate(upd) {
           `🧹 <b>DATABASE RETENTION PURGE COMPLETE</b>`,
           ``,
           `• <b>Retention Cutoff:</b> Older than ${daysArg} days (${cutoff})`,
-          `• <b>Purged Expired Short-Term Keys:</b> ${deletedKeys}`,
+          `• <b>Purged Expired Keys:</b> ${deletedKeys}`,
           `• <b>Purged Orphaned Streamer Controls:</b> ${deletedControls}`,
           `• <b>Database Health:</b> 100% Optimized (Supabase Free Tier Clean)`
         ].join('\n')

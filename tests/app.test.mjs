@@ -4,8 +4,12 @@ import {
   DEFAULT_KEY_PRICES as PROD_KEY_PRICES,
   isLicenseEffectivelyPaused,
   isLicenseEffectivelyExpired,
+  isShortPlanExcludedFromBulk,
   isBulkExtendEligible,
+  isBulkBonusEligible,
+  isBulkPauseEligible,
   canExtendKeyByDays,
+  canBulkExtendKeyByDays,
   getEffectiveRemainingMs,
   addPlanDaysLabel,
   computeDurationMsFromPlan,
@@ -740,6 +744,7 @@ describe('Real rymonKeyMath Production Parity Engine', () => {
     const pausedKey = {
       status: 'PAUSED',
       is_paused: true,
+      plan_duration: '7 Days',
       paused_at: '2026-12-02T14:22:20Z',
       expires_at: '2026-12-02T17:11:01Z'
     }
@@ -753,8 +758,9 @@ describe('Real rymonKeyMath Production Parity Engine', () => {
     assert.equal(getEffectiveRemainingMs(pausedKey, nowMs + 3600_000), remMs)
   })
 
-  test('Paused key with expires_at <= paused_at IS expired; unpaused expired & BANNED are excluded from bulk extend', () => {
+  test('Paused key with expires_at <= paused_at IS expired; unpaused expired, BANNED, WAITING, and <=3d keys are excluded from bulk extend & bonus', () => {
     const nowMs = Date.parse('2026-12-02T18:01:08Z')
+    const futureExp = '2026-12-03T17:00:00Z'
     assert.equal(
       isLicenseEffectivelyExpired({
         status: 'PAUSED',
@@ -765,14 +771,35 @@ describe('Real rymonKeyMath Production Parity Engine', () => {
       true
     )
     assert.equal(
-      isBulkExtendEligible({ status: 'ACTIVE', is_paused: false, expires_at: '2026-12-02T17:00:00Z' }, nowMs),
+      isBulkExtendEligible({ status: 'ACTIVE', is_paused: false, plan_duration: '7 Days', expires_at: '2026-12-02T17:00:00Z' }, nowMs),
       false
     )
-    assert.equal(isBulkExtendEligible({ status: 'EXPIRED', expires_at: '2026-12-02T17:00:00Z' }, nowMs), false)
-    assert.equal(isBulkExtendEligible({ status: 'BANNED', expires_at: '2026-12-03T17:00:00Z' }, nowMs), false)
-    assert.equal(isBulkExtendEligible({ status: 'WAITING', expires_at: null }, nowMs), true)
+    assert.equal(isBulkExtendEligible({ status: 'EXPIRED', plan_duration: '30 Days', expires_at: '2026-12-02T17:00:00Z' }, nowMs), false)
+    assert.equal(isBulkExtendEligible({ status: 'BANNED', plan_duration: '30 Days', expires_at: futureExp }, nowMs), false)
+    assert.equal(isBulkExtendEligible({ status: 'WAITING', plan_duration: '30 Days', expires_at: null }, nowMs), false)
+    assert.equal(isBulkExtendEligible({ status: 'ACTIVE', plan_duration: '30 Days', expires_at: null }, nowMs), false)
     assert.equal(isBulkExtendEligible({ expires_at: null }, nowMs), false)
     assert.equal(isBulkExtendEligible({ status: 'UNKNOWN', expires_at: null }, nowMs), false)
+
+    // Exclude 2 Hours, 1 Day, 3 Days (standard & [VIP]) from bulk extend & bulk bonus
+    for (const shortPlan of ['2 Hours', '2 Hours [VIP]', '1 Day', '1 Day [VIP]', '3 Days', '3 Days [VIP]']) {
+      assert.equal(isShortPlanExcludedFromBulk(shortPlan), true)
+      assert.equal(isBulkExtendEligible({ status: 'ACTIVE', plan_duration: shortPlan, expires_at: futureExp }, nowMs), false)
+      assert.equal(isBulkBonusEligible({ status: 'ACTIVE', plan_duration: shortPlan, expires_at: futureExp }, nowMs), false)
+    }
+
+    // 7+ Days activated keys ARE eligible for bulk extend & bonus
+    for (const longPlan of ['7 Days', '7 Days [VIP]', '15 Days', '30 Days [VIP]']) {
+      assert.equal(isShortPlanExcludedFromBulk(longPlan), false)
+      assert.equal(isBulkExtendEligible({ status: 'ACTIVE', plan_duration: longPlan, expires_at: futureExp }, nowMs), true)
+      assert.equal(isBulkBonusEligible({ status: 'PAUSED', is_paused: true, paused_at: nowMs ? new Date(nowMs - 1000).toISOString() : null, plan_duration: longPlan, expires_at: futureExp }, nowMs), true)
+    }
+
+    // Bulk pause skips unused WAITING keys; bulk resume still cleanly restores legacy paused WAITING rows
+    assert.equal(isBulkPauseEligible({ status: 'WAITING', plan_duration: '7 Days', expires_at: null }, true, nowMs), false)
+    assert.equal(isBulkPauseEligible({ status: 'ACTIVE', plan_duration: '1 Day', expires_at: futureExp }, true, nowMs), true)
+    assert.equal(isBulkPauseEligible({ status: 'PAUSED', is_paused: true, expires_at: null }, false, nowMs), true)
+    assert.equal(isBulkPauseEligible({ status: 'BANNED', is_paused: true, expires_at: futureExp }, false, nowMs), false)
   })
 
   test('2 Hours plan extends cumulatively in Hours (no 2 Hours -> 3 Days inflation) and parses durations', () => {
@@ -877,6 +904,25 @@ describe('KeyAuth Multi-App Version Policy Resolution & Isolation', () => {
       false
     )
     assert.equal(canExtendKeyByDays({ status: 'BANNED', expires_at: null, plan_duration: '1 Day' }, 1, now), false)
+
+    // Bulk extend blocks WAITING & short <= 3 day plans while enforcing 365d cap on 7d+ active keys
+    assert.equal(canBulkExtendKeyByDays({ status: 'WAITING', plan_duration: '30 Days', expires_at: null }, 1, now), false)
+    assert.equal(
+      canBulkExtendKeyByDays({ status: 'ACTIVE', plan_duration: '1 Day', expires_at: new Date(now + 1 * dayMs).toISOString() }, 1, now),
+      false
+    )
+    assert.equal(
+      canBulkExtendKeyByDays({ status: 'ACTIVE', plan_duration: '3 Days [VIP]', expires_at: new Date(now + 3 * dayMs).toISOString() }, 1, now),
+      false
+    )
+    assert.equal(
+      canBulkExtendKeyByDays({ status: 'ACTIVE', plan_duration: '7 Days', expires_at: new Date(now + 360 * dayMs).toISOString() }, 5, now),
+      true
+    )
+    assert.equal(
+      canBulkExtendKeyByDays({ status: 'ACTIVE', plan_duration: '7 Days', expires_at: new Date(now + 360 * dayMs).toISOString() }, 6, now),
+      false
+    )
   })
 
   test('Newly added custom KeyAuth apps never inherit global Free Fire MAX apk_force_update', () => {

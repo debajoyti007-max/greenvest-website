@@ -58,33 +58,36 @@ export function isLicenseEffectivelyExpired(
   return Number.isFinite(expMs) && expMs <= nowMs
 }
 
-/** Bulk extend targets all non-banned, non-expired keys (ACTIVE, PAUSED, WAITING). */
-export function isBulkExtendEligible(
-  lic?: KeyMathLicenseShape | null,
+/** Plans of 3 days or less (2 Hours, 1 Day, 3 Days, including [VIP]) are excluded from bulk time additions. */
+export function isShortPlanExcludedFromBulk(planDuration?: string): boolean {
+  return computeDurationMsFromPlan(planDuration || '1 Day') <= 3 * DAY_MS
+}
+
+function isNonBannedNonExpiredStatus(
+  lic: KeyMathLicenseShape | null | undefined,
+  allowWaiting: boolean,
   nowMs: number = Date.now()
 ): boolean {
   if (!lic) return false
   const status = String(lic.status || '').toUpperCase()
-  if (status !== 'ACTIVE' && status !== 'PAUSED' && status !== 'WAITING') return false
+  if (status === 'ACTIVE' || status === 'PAUSED') {
+    if (!allowWaiting && !lic.expires_at) return false
+  } else if (!(allowWaiting && status === 'WAITING')) {
+    return false
+  }
   return !isLicenseEffectivelyExpired(lic, nowMs)
 }
 
-/**
- * Checks whether a license key can accommodate +addDays without exceeding the SQL
- * 365-day maximum validity / cumulative plan cap (matching rpc_rymon_extend_key &
- * rpc_rymon_bulk_extend_keys 1:1).
- */
-export function canExtendKeyByDays(
-  lic?: KeyMathLicenseShape | null,
-  addDays: number = 1,
-  nowMs: number = Date.now()
+function isWithin365DayExtendCap(
+  lic: KeyMathLicenseShape,
+  addDays: number,
+  nowMs: number
 ): boolean {
-  if (!isBulkExtendEligible(lic, nowMs)) return false
   const safeDays = Math.max(1, Math.floor(Number(addDays) || 1))
   const maxExtendMs = 365 * DAY_MS
 
-  if (!lic?.expires_at) {
-    const currentPlanMs = computeDurationMsFromPlan(lic?.plan_duration || '1 Day')
+  if (!lic.expires_at) {
+    const currentPlanMs = computeDurationMsFromPlan(lic.plan_duration || '1 Day')
     return currentPlanMs + safeDays * DAY_MS <= maxExtendMs
   }
 
@@ -101,6 +104,72 @@ export function canExtendKeyByDays(
   }
 
   return baseExpMs + safeDays * DAY_MS <= nowMs + maxExtendMs
+}
+
+/**
+ * Bulk extend targets only activated, non-banned, non-expired keys (ACTIVE or PAUSED with
+ * a started timer) on plans strictly longer than 3 days (skips WAITING, 2 Hours, 1 Day, 3 Days).
+ */
+export function isBulkExtendEligible(
+  lic?: KeyMathLicenseShape | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (!isNonBannedNonExpiredStatus(lic, false, nowMs)) return false
+  return !isShortPlanExcludedFromBulk(lic?.plan_duration)
+}
+
+/** Bulk grant bonus time follows the exact same eligibility rules as bulk extend. */
+export function isBulkBonusEligible(
+  lic?: KeyMathLicenseShape | null,
+  nowMs: number = Date.now()
+): boolean {
+  return isBulkExtendEligible(lic, nowMs)
+}
+
+/**
+ * Bulk pause skips unused WAITING keys (only freezes keys with a started clock);
+ * bulk resume unfreezes any non-expired PAUSED key (cleanly restoring legacy paused WAITING rows).
+ */
+export function isBulkPauseEligible(
+  lic: KeyMathLicenseShape | null | undefined,
+  pauseState: boolean,
+  nowMs: number = Date.now()
+): boolean {
+  if (!lic) return false
+  const status = String(lic.status || '').toUpperCase()
+  if (status === 'BANNED') return false
+  if (isLicenseEffectivelyExpired(lic, nowMs)) return false
+  const currentlyPaused = isLicenseEffectivelyPaused(lic)
+  if (pauseState) {
+    return !currentlyPaused && Boolean(lic.expires_at) && status !== 'WAITING'
+  }
+  return currentlyPaused
+}
+
+/**
+ * Checks whether a single key (WAITING, ACTIVE, or PAUSED) fits within the 365-day cap
+ * for individual key extension (rpc_rymon_extend_key parity).
+ */
+export function canExtendKeyByDays(
+  lic?: KeyMathLicenseShape | null,
+  addDays: number = 1,
+  nowMs: number = Date.now()
+): boolean {
+  if (!lic || !isNonBannedNonExpiredStatus(lic, true, nowMs)) return false
+  return isWithin365DayExtendCap(lic, addDays, nowMs)
+}
+
+/**
+ * Checks whether a key is eligible for bulk extend (ACTIVE/PAUSED with started clock,
+ * plan > 3 days) AND fits within the 365-day maximum validity cap (rpc_rymon_bulk_extend_keys parity).
+ */
+export function canBulkExtendKeyByDays(
+  lic?: KeyMathLicenseShape | null,
+  addDays: number = 1,
+  nowMs: number = Date.now()
+): boolean {
+  if (!lic || !isBulkExtendEligible(lic, nowMs)) return false
+  return isWithin365DayExtendCap(lic, addDays, nowMs)
 }
 
 /**

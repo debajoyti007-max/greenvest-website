@@ -62,8 +62,9 @@ import {
   calculateExtensionCost,
   isLicenseEffectivelyPaused,
   isLicenseEffectivelyExpired,
-  isBulkExtendEligible,
-  canExtendKeyByDays,
+  isBulkBonusEligible,
+  isBulkPauseEligible,
+  canBulkExtendKeyByDays,
   getEffectiveRemainingMs,
   fetchAllStreamerControlsResult,
   isStreamerKeyActivelyPlaying,
@@ -501,7 +502,7 @@ function filterLicenseRows(
     if (statusFilter === 'PLAYING' && !isLicenseActivelyPlaying(k, onlineKeySet)) {
       return false
     }
-    if (statusFilter === 'PAUSED' && !(k.is_paused || k.status === 'PAUSED')) return false
+    if (statusFilter === 'PAUSED' && (k.status === 'BANNED' || !isLicenseEffectivelyPaused(k) || isLicenseEffectivelyExpired(k))) return false
     if (statusFilter === 'ACTIVE' && (k.is_paused || k.status !== 'ACTIVE' || isLicenseEffectivelyExpired(k))) return false
     if (statusFilter === 'WAITING' && k.status !== 'WAITING') return false
     if (statusFilter === 'EXPIRED' && !isLicenseEffectivelyExpired(k)) return false
@@ -2782,10 +2783,10 @@ export default function RymonConnect() {
     }
   }
 
-  const handleDeleteKey = async (keyString: string, keyStatus?: string) => {
+  const handleDeleteKey = async (keyString: string, keyStatus?: string, isExpiredFlag?: boolean) => {
     if (deleteLoadingKeys.has(keyString)) return
     const canDeleteThisKey =
-      isOwner || keyStatus === 'EXPIRED' || keyStatus === 'WAITING'
+      isOwner || keyStatus === 'EXPIRED' || keyStatus === 'WAITING' || Boolean(isExpiredFlag)
     if (!canDeleteThisKey) {
       alert(
         'Power restriction: Only the Root Owner can delete an ACTIVE in-use key. You can delete Expired or Unused (Waiting) keys.'
@@ -3468,12 +3469,14 @@ export default function RymonConnect() {
   const handleBulkPauseAllKeys = async (pauseState: boolean) => {
     if (isBulkPausing) return
     setIsBulkPausing(true)
-    const nowIso = new Date().toISOString()
+    const nowMs = Date.now()
+    const nowIso = new Date(nowMs).toISOString()
+    const max365DaysMs = nowMs + 365 * 86400000
     const bulkSeq = ++licenseSnapshotSeqRef.current
     const prevPauseByKey = new Map(
       keysListRef.current.map((k) => [
         k.license_key,
-        { is_paused: k.is_paused, paused_at: k.paused_at, status: k.status }
+        { is_paused: k.is_paused, paused_at: k.paused_at, status: k.status, expires_at: k.expires_at }
       ])
     )
     const prevRecordPaused = record?.is_paused
@@ -3491,18 +3494,31 @@ export default function RymonConnect() {
       }
     }
 
-    // 1. Optimistic bulk UI update
+    // 1. Optimistic bulk UI update (matches SQL: PAUSE skips unused WAITING keys; RESUME restores frozen remaining time)
     setKeysList((prev) =>
-      prev.map((k) =>
-        k.status !== 'BANNED' && !isLicenseEffectivelyExpired(k)
-          ? {
-              ...k,
-              is_paused: pauseState,
-              paused_at: pauseState ? (k.paused_at || nowIso) : null,
-              status: pauseState ? 'PAUSED' : k.expires_at ? 'ACTIVE' : 'WAITING'
-            }
-          : k
-      )
+      prev.map((k) => {
+        if (!isBulkPauseEligible(k, pauseState, nowMs)) return k
+        if (pauseState) {
+          return {
+            ...k,
+            is_paused: true,
+            paused_at: k.paused_at || nowIso,
+            status: 'PAUSED'
+          }
+        }
+        const remMs = getEffectiveRemainingMs(k, nowMs)
+        const restoredExp =
+          remMs !== null
+            ? new Date(Math.min(nowMs + remMs, max365DaysMs)).toISOString()
+            : k.expires_at
+        return {
+          ...k,
+          is_paused: false,
+          paused_at: null,
+          expires_at: restoredExp,
+          status: restoredExp ? (remMs === 0 ? 'EXPIRED' : 'ACTIVE') : 'WAITING'
+        }
+      })
     )
     if (record) {
       setRecord((prev) => (prev ? { ...prev, is_paused: pauseState } : null))
@@ -3560,61 +3576,80 @@ export default function RymonConnect() {
         licenseSnapshotSeqRef.current += 1
         showToast(`🔄 ${res.message}`)
         refreshLicensesCommitted(currentUser)
+      } else {
+        const errMsg = res.message || 'Permission Denied: Failed to reset HWID bindings.'
+        showToast(`❌ ${errMsg}`, 'danger')
+        alert(errMsg)
       }
     } finally {
       endIslandProgress(progressToken)
     }
   }
 
-  const handleBulkExtendAllKeys = async (days: number, skipConfirm: boolean = false) => {
+  const handleBulkExtendAllKeys = async (
+    days: number,
+    skipConfirm: boolean = false,
+    preQuoted?: { targetKeys: string[]; maxCost: number }
+  ) => {
     if (days < 1) {
       alert('Please select a valid extension duration (minimum 1 day).')
       return
     }
     const creatorFilter = currentUser?.role === 'reseller' ? currentUser.username : undefined
-    const activeTargets = keysList.filter((k) => {
-      if (!canExtendKeyByDays(k, days)) return false
-      if (creatorFilter && (k.creator_username || '').toLowerCase() !== creatorFilter.toLowerCase()) return false
-      return true
-    })
-    if (activeTargets.length === 0) {
-      showToast('⚠️ No eligible keys within the 365-day cap found in your downline to extend.')
+    let targetKeys = preQuoted?.targetKeys
+    let quotedCost = preQuoted?.maxCost
+    if (!targetKeys || quotedCost === undefined) {
+      const activeTargets = keysList.filter((k) => {
+        if (!canBulkExtendKeyByDays(k, days)) return false
+        if (creatorFilter && (k.creator_username || '').toLowerCase() !== creatorFilter.toLowerCase()) return false
+        return true
+      })
+      if (activeTargets.length === 0) {
+        showToast('⚠️ No eligible active/paused keys with plans longer than 3 days within the 365-day cap found to extend.', 'info')
+        return
+      }
+      targetKeys = activeTargets.map((k) => k.license_key)
+      quotedCost = isOwner
+        ? 0
+        : activeTargets.reduce(
+            (sum, k) =>
+              sum +
+              calculateExtensionCost(
+                days,
+                currentUser?.username,
+                k.devices_max || 1,
+                currentUser?.role,
+                k.plan_duration,
+                k.game
+              ),
+            0
+          )
+    } else if (targetKeys.length === 0) {
+      showToast('⚠️ No eligible active/paused keys with plans longer than 3 days within the 365-day cap found to extend.', 'info')
       return
     }
-    const totalCost = isOwner
-      ? 0
-      : activeTargets.reduce(
-          (sum, k) =>
-            sum +
-            calculateExtensionCost(
-              days,
-              currentUser?.username,
-              k.devices_max || 1,
-              currentUser?.role,
-              k.plan_duration,
-              k.game
-            ),
-          0
-        )
     const currentBal = walletBalance ?? currentUser?.balance ?? 0
-    if (!isOwner && currentBal < totalCost) {
-      alert(`Insufficient wallet balance! Bulk extending ${activeTargets.length} key(s) by +${days} days costs ₹${totalCost.toLocaleString('en-IN')}, but your balance is ₹${currentBal.toLocaleString('en-IN')}.`)
+    if (!isOwner && currentBal < quotedCost) {
+      alert(`Insufficient wallet balance! Bulk extending ${targetKeys.length} key(s) by +${days} days costs ₹${quotedCost.toLocaleString('en-IN')}, but your balance is ₹${currentBal.toLocaleString('en-IN')}.`)
       return
     }
-    const costNotice = isOwner ? 'FREE (Owner)' : `₹${totalCost.toLocaleString('en-IN')} (Bal: ₹${currentBal.toLocaleString('en-IN')})`
-    if (!skipConfirm && !confirm(`Confirm bulk extending ${activeTargets.length} key(s) by +${days} Days?\nWallet Deduction: ${costNotice}`)) {
+    const costNotice = isOwner ? 'FREE (Owner)' : `₹${quotedCost.toLocaleString('en-IN')} (Bal: ₹${currentBal.toLocaleString('en-IN')})`
+    if (!skipConfirm && !confirm(`Confirm bulk extending ${targetKeys.length} key(s) by +${days} Days?\nWallet Deduction: ${costNotice}`)) {
       return
     }
     setBulkExtendBusy(true)
     const progressToken = canUseIsland
-      ? startIslandProgress(`Extending ${activeTargets.length} Keys`, {
+      ? startIslandProgress(`Extending ${targetKeys.length} Keys`, {
           detail: `Adding +${days} ${days === 1 ? 'day' : 'days'} across active licenses…`,
           tone: 'info',
         })
       : undefined
     let res: Awaited<ReturnType<typeof bulkExtendAllKeysBackend>>
     try {
-      res = await bulkExtendAllKeysBackend(days, currentUser?.username || 'debajoyti', creatorFilter)
+      res = await bulkExtendAllKeysBackend(days, currentUser?.username || 'debajoyti', creatorFilter, {
+        targetKeys,
+        maxCost: quotedCost
+      })
     } finally {
       endIslandProgress(progressToken)
       setBulkExtendBusy(false)
@@ -3643,6 +3678,16 @@ export default function RymonConnect() {
     try {
       if (bonusModalKey === 'ALL') {
         const creatorFilter = currentUser?.role === 'reseller' ? currentUser.username : undefined
+        const eligibleBonusTargets = keysList.filter((k) => {
+          if (!isBulkBonusEligible(k)) return false
+          if (creatorFilter && (k.creator_username || '').toLowerCase() !== creatorFilter.toLowerCase()) return false
+          return true
+        })
+        if (eligibleBonusTargets.length === 0) {
+          showToast('⚠️ No eligible active/paused keys with plans longer than 3 days found (unused & <=3d plans are excluded).', 'info')
+          setBonusModalKey(null)
+          return
+        }
         const res = await bulkGrantBonusTimeBackend(
           bonusHoursInput,
           currentUser?.username || 'debajoyti',
@@ -4071,8 +4116,10 @@ export default function RymonConnect() {
         if (!isPaused && !isExpired) active++
         if (k.devices_used === 0) reset++
       }
-      if (isPaused) paused++
-      if (k.status === 'ACTIVE' || k.status === 'PAUSED' || isPaused) activeOrPaused++
+      if (isPaused && !isExpired && k.status !== 'BANNED') paused++
+      if ((k.status === 'ACTIVE' || k.status === 'PAUSED' || isPaused) && !isExpired && k.status !== 'BANNED') {
+        activeOrPaused++
+      }
       if (k.status === 'WAITING') unused++
       if (isExpired) expired++
       if (k.status === 'BANNED') banned++
@@ -5804,6 +5851,7 @@ export default function RymonConnect() {
                           Purge Expired ({stats.expired})
                         </div>
                       </button>
+                      {(isOwner || isAdmin) && (
                       <button
                         onClick={handleBulkResetAllHwid}
                         style={{ ...styles.quickActionCard, borderColor: 'var(--accent-rim)' }}
@@ -5811,6 +5859,7 @@ export default function RymonConnect() {
                         <div style={{ ...styles.quickActionIcon, color: 'var(--accent-bright)' }}><IconRefresh /></div>
                         <div style={{ ...styles.quickActionTitle, color: 'var(--accent-bright)' }}>Reset All HWID</div>
                       </button>
+                      )}
                       <button
                         onClick={() => handleSelectTab('keys')}
                         style={styles.quickActionCard}
@@ -6815,6 +6864,7 @@ export default function RymonConnect() {
                     >
                       <IconPlus size={13} color="#eab308" /> GRANT BONUS
                     </button>
+                    {(isOwner || isAdmin) && (
                     <button
                       onClick={handleBulkResetAllHwid}
                       style={{
@@ -6830,10 +6880,11 @@ export default function RymonConnect() {
                         alignItems: 'center',
                         gap: '5px'
                       }}
-                      title="Unbind all devices across your keys without resetting active timers"
+                      title="Unbind all active bound devices across your downline without resetting timers"
                     >
                       <IconRefresh size={13} color="var(--accent-bright)" /> RESET ALL HWID
                     </button>
+                    )}
                     <button
                       onClick={() => {
                         setBulkExtendDays(1)
@@ -7075,10 +7126,10 @@ export default function RymonConnect() {
                               >
                                 ➕ Extend
                               </button>
-                              {(isOwner || k.status === 'EXPIRED' || k.status === 'WAITING') && (
+                              {(isOwner || isExpired || k.status === 'EXPIRED' || k.status === 'WAITING') && (
                                 <button
                                   type="button"
-                                  onClick={() => handleDeleteKey(k.license_key, k.status)}
+                                  onClick={() => handleDeleteKey(k.license_key, k.status, isExpired)}
                                   disabled={deleteLoadingKeys.has(k.license_key)}
                                   style={{ ...styles.actionIconBtn, minHeight: '38px', padding: '6px 10px', color: '#ef4444' }}
                                   aria-label="Delete key"
@@ -7332,9 +7383,9 @@ export default function RymonConnect() {
                                       {banLoadingKeys.has(k.license_key) ? '⏳' : <IconClose size={13} color={k.status === 'BANNED' ? '#05df72' : '#f43f5e'} />}
                                     </button>
                                   )}
-                                  {(isOwner || k.status === 'EXPIRED' || k.status === 'WAITING') && (
+                                  {(isOwner || isLicenseEffectivelyExpired(k) || k.status === 'EXPIRED' || k.status === 'WAITING') && (
                                     <button
-                                      onClick={() => handleDeleteKey(k.license_key, k.status)}
+                                      onClick={() => handleDeleteKey(k.license_key, k.status, isLicenseEffectivelyExpired(k))}
                                       disabled={deleteLoadingKeys.has(k.license_key)}
                                       style={{
                                         ...styles.actionIconBtn,
@@ -8047,7 +8098,7 @@ export default function RymonConnect() {
                       >
                         <option value="">-- Select a Key --</option>
                         <option value="__ALL__">
-                          ⚡ ALL NON-EXPIRED KEYS ({keysList.filter((k) => isBulkExtendEligible(k) && (currentUser?.role !== 'reseller' || (k.creator_username || '').toLowerCase() === (currentUser.username || '').toLowerCase())).length} Keys)
+                          ⚡ ALL ACTIVE KEYS &gt; 3 DAYS ({keysList.filter((k) => canBulkExtendKeyByDays(k, extendAmount) && (currentUser?.role !== 'reseller' || (k.creator_username || '').toLowerCase() === (currentUser.username || '').toLowerCase())).length} Keys • Skips Unused &amp; &lt;=3d)
                         </option>
                         {keysList.map((k) => (
                           <option key={k.license_key} value={k.license_key}>
@@ -8080,7 +8131,7 @@ export default function RymonConnect() {
                       const isBulkAll = targetExtendKey === '__ALL__'
                       const creatorFilter = currentUser?.role === 'reseller' ? currentUser.username : undefined
                       const activeTargets = keysList.filter((k) => {
-                        if (!canExtendKeyByDays(k, extendAmount)) return false
+                        if (!canBulkExtendKeyByDays(k, extendAmount)) return false
                         if (creatorFilter && (k.creator_username || '').toLowerCase() !== creatorFilter.toLowerCase()) return false
                         return true
                       })
@@ -11978,8 +12029,8 @@ else:
                             <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Time Remaining</div>
                             <div className="sg-mono-num" style={{ fontSize: '13.5px', color: isActive ? '#05df72' : '#94a3b8', fontWeight: 800, marginTop: '4px' }}>
                               <ExpiryCountdownValue
-                                expiryDate={expiryDate}
-                                isWaiting={Boolean(!expiryDate && (targetLic?.status === 'WAITING' || keysList[0]?.status === 'WAITING'))}
+                                expiryDate={targetLic?.expires_at ? new Date(targetLic.expires_at) : expiryDate}
+                                isWaiting={Boolean(!(targetLic?.expires_at || expiryDate) && (targetLic?.status === 'WAITING' || keysList[0]?.status === 'WAITING'))}
                                 isPaused={isPaused}
                                 pausedAt={targetLic?.paused_at}
                               />
@@ -12163,7 +12214,7 @@ else:
       {showBulkExtendModal && (() => {
         const creatorFilter = currentUser?.role === 'reseller' ? currentUser.username : undefined
         const activeTargets = keysList.filter((k) => {
-          if (!canExtendKeyByDays(k, bulkExtendDays)) return false
+          if (!canBulkExtendKeyByDays(k, bulkExtendDays)) return false
           if (creatorFilter && (k.creator_username || '').toLowerCase() !== creatorFilter.toLowerCase()) return false
           return true
         })
@@ -12209,7 +12260,7 @@ else:
                       Extend All Active Keys
                     </h3>
                     <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
-                      Add duration across {activeTargets.length} active key(s) in your scope
+                      Add duration across {activeTargets.length} activated key(s) with plans longer than 3 days (skips unused &amp; &lt;=3d)
                     </div>
                   </div>
                 </div>
@@ -12295,7 +12346,12 @@ else:
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleBulkExtendAllKeys(bulkExtendDays, true)}
+                  onClick={() =>
+                    handleBulkExtendAllKeys(bulkExtendDays, true, {
+                      targetKeys: activeTargets.map((k) => k.license_key),
+                      maxCost: totalCost
+                    })
+                  }
                   disabled={bulkExtendBusy || activeTargets.length === 0 || isInsufficient}
                   className="sg-cta-glow"
                   style={{
@@ -12771,7 +12827,18 @@ else:
         )}
 
         {/* ── GRANT BONUS TIME MODAL ───────────────────────────────────────── */}
-      {bonusModalKey && (
+      {bonusModalKey && (() => {
+        const creatorFilter = currentUser?.role === 'reseller' ? currentUser.username : undefined
+        const bulkBonusTargets =
+          bonusModalKey === 'ALL'
+            ? keysList.filter((k) => {
+                if (!isBulkBonusEligible(k)) return false
+                if (creatorFilter && (k.creator_username || '').toLowerCase() !== creatorFilter.toLowerCase()) return false
+                return true
+              })
+            : []
+        const isBulkBonusEmpty = bonusModalKey === 'ALL' && bulkBonusTargets.length === 0
+        return (
         <div className="sg-modal-overlay" style={styles.modalOverlay} onClick={() => !bonusLoading && setBonusModalKey(null)}>
           <div
             className="sg-modal-card"
@@ -12791,9 +12858,9 @@ else:
                   <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#f8fafc' }}>
                     {bonusModalKey === 'ALL' ? 'Grant Bonus Time to ALL Keys' : 'Grant Bonus Time'}
                   </h3>
-                  <div style={{ fontSize: '11px', color: '#eab308', marginTop: '2px', fontWeight: 600 }}>
+                  <div style={{ fontSize: '11px', color: isBulkBonusEmpty ? '#f87171' : '#eab308', marginTop: '2px', fontWeight: 600 }}>
                     {bonusModalKey === 'ALL'
-                      ? `Targeting all ${stats.active + stats.paused} active & paused keys in your scope`
+                      ? `Targeting ${bulkBonusTargets.length} active/paused key(s) with plans > 3 days (skips unused & <=3d)`
                       : `Target: ${bonusModalKey}`}
                   </div>
                 </div>
@@ -12890,7 +12957,7 @@ else:
               <button
                 type="button"
                 onClick={handleConfirmGrantBonus}
-                disabled={bonusLoading || bonusHoursInput <= 0}
+                disabled={bonusLoading || bonusHoursInput <= 0 || isBulkBonusEmpty}
                 className="sg-cta-glow"
                 style={{
                   ...styles.submitBtn,
@@ -12898,7 +12965,8 @@ else:
                   minHeight: '42px',
                   padding: '9px 20px',
                   fontSize: '12px',
-                  cursor: bonusLoading ? 'not-allowed' : 'pointer',
+                  opacity: bonusLoading || isBulkBonusEmpty ? 0.55 : 1,
+                  cursor: bonusLoading || isBulkBonusEmpty ? 'not-allowed' : 'pointer',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px'
@@ -12909,7 +12977,8 @@ else:
             </div>
           </div>
         </div>
-      )}
+        )
+      })()}
 
       {/* ── RESET USER PASSWORD MODAL ───────────────────────────────────────── */}
       {renewConfirmTarget && (
