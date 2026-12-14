@@ -4628,7 +4628,10 @@ export default function RymonConnect() {
               {!isRegisterMode ? (
                 <div>
                   <div style={{ marginBottom: '14px', textAlign: 'left' }}>
-                    <h2 style={{ ...styles.authHead, margin: 0, fontSize: '18px', letterSpacing: '-0.3px' }}>
+                    <span className="sg-serif-kicker" style={{ display: 'block', marginBottom: '2px' }}>
+                      Encrypted Operator Access
+                    </span>
+                    <h2 className="sg-gradient-title" style={{ ...styles.authHead, margin: 0, fontSize: '20px', letterSpacing: '-0.025em' }}>
                       Staff Portal Sign In
                     </h2>
                     <p style={{ margin: '4px 0 0 0', fontSize: '11.5px', color: '#94a3b8' }}>
@@ -5463,16 +5466,16 @@ export default function RymonConnect() {
                 <div className="sg-hud-hero-card sg-beam-card sg-3d-card sg-spotlight-card" data-tilt-max="1.8">
                   <div className="sg-3d-lift" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
                     <div style={{ minWidth: 0, flex: '1 1 280px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                        <span style={{ fontSize: '10.5px', fontWeight: 700, letterSpacing: '0.12em', color: '#94a3b8', textTransform: 'uppercase' }}>
-                          {currentUser?.role === 'owner' ? 'Owner Operations' : 'Reseller Operations'}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px', flexWrap: 'wrap' }}>
+                        <span className="sg-serif-kicker">
+                          {currentUser?.role === 'owner' ? 'Executive Command' : 'Reseller Operations'}
                         </span>
                         <span style={{ color: '#334155' }}>·</span>
-                        <span style={{ fontSize: '10.5px', fontWeight: 600, color: '#64748b', fontVariantNumeric: 'tabular-nums' }}>
+                        <span className="sg-mono-num" style={{ fontSize: '11px', fontWeight: 600, color: '#94a3b8' }}>
                           @{currentUser?.username || 'operator'}
                         </span>
                       </div>
-                      <h3 style={{ margin: '0 0 6px', fontSize: '20px', fontWeight: 700, color: '#f8fafc', letterSpacing: '-0.02em' }}>
+                      <h3 className="sg-gradient-title" style={{ margin: '0 0 6px', fontSize: '22px', fontWeight: 800, letterSpacing: '-0.025em' }}>
                         License Fleet Overview
                       </h3>
                       <div style={{ fontSize: '12px', color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', fontVariantNumeric: 'tabular-nums' }}>
@@ -13559,9 +13562,10 @@ const styles: Record<string, React.CSSProperties> = {
     gap: '10px'
   },
   brandTitleText: {
+    fontFamily: 'var(--display-font)',
     fontSize: '15px',
     fontWeight: 800,
-    letterSpacing: '0.03em',
+    letterSpacing: '0.06em',
     color: '#f8fafc'
   },
   headerRight: {
@@ -13745,11 +13749,12 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 700
   },
   authHead: {
+    fontFamily: 'var(--display-font)',
     fontSize: '19px',
-    fontWeight: 700,
+    fontWeight: 800,
     marginBottom: '6px',
     color: '#f8fafc',
-    letterSpacing: '-0.015em'
+    letterSpacing: '-0.02em'
   },
   authForm: {
     display: 'flex',
@@ -13990,8 +13995,10 @@ const styles: Record<string, React.CSSProperties> = {
     gap: '10px'
   },
   pageTitle: {
-    fontSize: '18px',
+    fontFamily: 'var(--display-font)',
+    fontSize: '20px',
     fontWeight: 800,
+    letterSpacing: '-0.025em',
     margin: 0,
     color: '#f8fafc'
   },

@@ -164,7 +164,7 @@ export default function RymonAnimatedLogo({
               fontSize: `${cfg.fontSize}px`,
               fontWeight: 900,
               letterSpacing: '0.16em',
-              fontFamily: '"Inter", "DM Sans", system-ui, -apple-system, sans-serif',
+              fontFamily: 'var(--display-font)',
               textTransform: 'uppercase',
               lineHeight: 1.1,
               background: 'linear-gradient(135deg, #ffffff 0%, #e2e8f0 35%, #cbd5e1 70%, #ffffff 100%)',
@@ -185,7 +185,7 @@ export default function RymonAnimatedLogo({
               color: '#94a3b8',
               lineHeight: 1.2,
               marginTop: '2px',
-              fontFamily: '"Inter", "DM Sans", system-ui, sans-serif',
+              fontFamily: 'var(--mono-font)',
               whiteSpace: 'nowrap',
             }}
           >

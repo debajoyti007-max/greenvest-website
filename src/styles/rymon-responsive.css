@@ -748,8 +748,9 @@ input:focus, select:focus, textarea:focus {
     gap: 6px !important;
   }
   .sg-brand-title {
-    max-width: 84px !important;
+    max-width: 96px !important;
     font-size: 12.5px !important;
+    letter-spacing: 0.02em !important;
   }
   .sg-header-right {
     gap: 4px !important;
