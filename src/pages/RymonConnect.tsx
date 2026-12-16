@@ -781,6 +781,7 @@ export default function RymonConnect() {
   const [deleteUserCascadeDownlines, setDeleteUserCascadeDownlines] = useState(false)
   const [deleteUserBusy, setDeleteUserBusy] = useState(false)
   const bulkDeletingRef = useRef(false)
+  const bulkExtendingRef = useRef(false)
   const [actionSuccessMsg, setActionSuccessMsg] = useState('')
   const [islandFailed, setIslandFailed] = useState(false)
   const canUseIsland = isAuthenticated && !islandFailed
@@ -2609,7 +2610,9 @@ export default function RymonConnect() {
   const getEffectiveBulkCreatorFilter = (explicitOverride?: unknown): string | undefined => {
     if (currentUser?.role === 'reseller') return currentUser.username
     const trimmed = typeof explicitOverride === 'string' ? explicitOverride.trim() : ''
-    if (trimmed && trimmed.toUpperCase() !== 'ALL' && trimmed !== '__ALL__') return trimmed
+    if (trimmed) {
+      return trimmed === '__ALL__' ? undefined : trimmed
+    }
     if (activeTab === 'keys' && keyCreatorFilter && keyCreatorFilter !== 'ALL') return keyCreatorFilter
     return undefined
   }
@@ -2792,15 +2795,30 @@ export default function RymonConnect() {
       alert('Power restriction: Only the Root Owner can delete ALL active keys. You can clean Expired or Unused keys.')
       return
     }
+    const isScopedUser = targetDeleteUser !== '__ALL__' && targetDeleteUser.trim() !== ''
     const scopeLabel =
-      targetDeleteUser === '__ALL__'
+      !isScopedUser
         ? isOwner
           ? 'Entire Platform'
           : isAdmin
           ? 'Your Admin Team'
           : `@${currentUser?.username}`
         : `@${targetDeleteUser}`
-    if (!confirm(`Confirm permanent deletion of ${deleteKeyType.toUpperCase()} keys for ${scopeLabel}?`)) {
+    const scopedKeys = isScopedUser
+      ? keysList.filter((k) => (k.creator_username || '').toLowerCase() === targetDeleteUser.toLowerCase())
+      : keysList
+    const scopedCount =
+      deleteKeyType === 'expired'
+        ? scopedKeys.filter((k) => isLicenseEffectivelyExpired(k)).length
+        : deleteKeyType === 'unused'
+        ? scopedKeys.filter((k) => k.status === 'WAITING' && Number(k.devices_used || 0) === 0).length
+        : scopedKeys.length
+
+    if (scopedCount === 0) {
+      showToast(`No ${deleteKeyType} keys found for ${scopeLabel}.`, 'info')
+      return
+    }
+    if (!confirm(`⚠️ Permanently delete ${scopedCount} ${deleteKeyType.toUpperCase()} key(s) belonging strictly to ${scopeLabel}?`)) {
       return
     }
     bulkDeletingRef.current = true
@@ -2826,13 +2844,16 @@ export default function RymonConnect() {
       }
       refreshLicensesCommitted(currentUser)
       fetchAllActivities(currentUser).then(setActivities)
+      fetchDatabaseStorageHealth(true).then((report) => {
+        if (report) setDbHealth(report)
+      })
     } finally {
       bulkDeletingRef.current = false
     }
   }
 
   const handleApplyExtendKey = async () => {
-    if (extendLoading) return
+    if (extendLoading || bulkExtendBusy || bulkExtendingRef.current) return
     if (!targetExtendKey) {
       alert('Please select a target key.')
       return
@@ -2842,7 +2863,12 @@ export default function RymonConnect() {
       return
     }
     if (targetExtendKey === '__ALL__') {
-      await handleBulkExtendAllKeys(extendAmount)
+      await handleBulkExtendAllKeys(extendAmount, false, undefined, '__ALL__')
+      return
+    }
+    if (targetExtendKey.startsWith('__USER__:')) {
+      const targetCreator = targetExtendKey.slice('__USER__:'.length).trim()
+      await handleBulkExtendAllKeys(extendAmount, false, undefined, targetCreator)
       return
     }
     const selectedKey = keysList.find((k) => k.license_key === targetExtendKey)
@@ -3442,6 +3468,7 @@ export default function RymonConnect() {
     preQuoted?: { targetKeys: string[]; maxCost: number },
     targetCreatorOverride?: string | null
   ) => {
+    if (bulkExtendingRef.current || bulkExtendBusy) return
     if (days < 1) {
       alert('Please select a valid extension duration (minimum 1 day).')
       return
@@ -3485,18 +3512,20 @@ export default function RymonConnect() {
       return
     }
     const costNotice = isOwner ? 'FREE (Owner)' : `₹${quotedCost.toLocaleString('en-IN')} (Bal: ₹${currentBal.toLocaleString('en-IN')})`
-    if (!skipConfirm && !confirm(`Confirm bulk extending ${targetKeys.length} key(s)${creatorFilter ? ` (@${creatorFilter})` : ''} by +${days} Days?\nWallet Deduction: ${costNotice}`)) {
-      return
-    }
-    setBulkExtendBusy(true)
-    const progressToken = canUseIsland
-      ? startIslandProgress(`Extending ${targetKeys.length} Keys`, {
-          detail: `Adding +${days} ${days === 1 ? 'day' : 'days'}${creatorFilter ? ` for @${creatorFilter}` : ''}…`,
-          tone: 'info',
-        })
-      : undefined
-    let res: Awaited<ReturnType<typeof bulkExtendAllKeysBackend>>
+    bulkExtendingRef.current = true
+    let progressToken: ReturnType<typeof startIslandProgress> | undefined
+    let res: Awaited<ReturnType<typeof bulkExtendAllKeysBackend>> | undefined
     try {
+      if (!skipConfirm && !confirm(`Confirm bulk extending ${targetKeys.length} key(s)${creatorFilter ? ` (@${creatorFilter})` : ''} by +${days} Days?\nWallet Deduction: ${costNotice}`)) {
+        return
+      }
+      setBulkExtendBusy(true)
+      progressToken = canUseIsland
+        ? startIslandProgress(`Extending ${targetKeys.length} Keys`, {
+            detail: `Adding +${days} ${days === 1 ? 'day' : 'days'}${creatorFilter ? ` for @${creatorFilter}` : ''}…`,
+            tone: 'info',
+          })
+        : undefined
       res = await bulkExtendAllKeysBackend(days, currentUser?.username || 'debajoyti', creatorFilter, {
         targetKeys,
         maxCost: quotedCost
@@ -3504,7 +3533,9 @@ export default function RymonConnect() {
     } finally {
       endIslandProgress(progressToken)
       setBulkExtendBusy(false)
+      bulkExtendingRef.current = false
     }
+    if (!res) return
     if (res.success) {
       if (res.remainingBalance !== undefined && currentUser) {
         setWalletBalance(res.remainingBalance)
@@ -8049,11 +8080,53 @@ export default function RymonConnect() {
                   )
                 })()}
 
-                {/* 1-Click Quick Purge Bar */}
+                {/* 1-Click Quick Purge Bar & Scoped Form (strictly synchronized to Target Scope / User) */}
+                {(() => {
+                  const isScopedDeleteUser = Boolean(targetDeleteUser && targetDeleteUser !== '__ALL__')
+                  const deleteScopeStats = isScopedDeleteUser
+                    ? summarizeLicenseList(
+                        keysList.filter((k) => (k.creator_username || '').toLowerCase() === targetDeleteUser.toLowerCase())
+                      )
+                    : stats
+                  const deleteTargetArg = isScopedDeleteUser ? targetDeleteUser : '__ALL__'
+                  const deleteScopeTag = isScopedDeleteUser ? ` (@${targetDeleteUser})` : ''
+                  const selectedTypeCount =
+                    deleteKeyType === 'expired'
+                      ? deleteScopeStats.expired
+                      : deleteKeyType === 'unused'
+                      ? deleteScopeStats.unused
+                      : deleteScopeStats.total
+
+                  // Combine visible usersList + any creator usernames present in keysList
+                  const seenCreators = new Set<string>()
+                  const deleteCreatorOptions: Array<{ username: string; role: string; count: number }> = []
+                  for (const u of usersList) {
+                    const uLower = String(u?.username || '').trim().toLowerCase()
+                    if (!uLower || seenCreators.has(uLower)) continue
+                    seenCreators.add(uLower)
+                    deleteCreatorOptions.push({
+                      username: u.username,
+                      role: String(u.role || 'user').toUpperCase(),
+                      count: keyCountsByCreator.get(uLower)?.total || 0
+                    })
+                  }
+                  for (const c of uniqueKeyCreators) {
+                    const cLower = c.trim().toLowerCase()
+                    if (!cLower || seenCreators.has(cLower)) continue
+                    seenCreators.add(cLower)
+                    deleteCreatorOptions.push({
+                      username: c,
+                      role: 'SELLER',
+                      count: keyCountsByCreator.get(cLower)?.total || 0
+                    })
+                  }
+
+                  return (
+                    <>
                 <div className="sg-stat-grid" style={{ ...styles.statGrid, marginBottom: '24px' }}>
                   <div
                     className="sg-stat-card"
-                    onClick={() => handleQuickBulkDelete('expired')}
+                    onClick={() => handleQuickBulkDelete('expired', deleteTargetArg)}
                     style={{
                       ...styles.statCard,
                       cursor: 'pointer',
@@ -8063,15 +8136,15 @@ export default function RymonConnect() {
                   >
                     <div className="sg-stat-icon-frame" style={{ ...styles.statIconFrame, color: '#ef4444' }}><IconTrash size={16} color="#ef4444" /></div>
                     <div>
-                      <div className="sg-stat-num" style={{ ...styles.statNum, color: '#ef4444' }}>{stats.expired}</div>
+                      <div className="sg-stat-num" style={{ ...styles.statNum, color: '#ef4444' }}>{deleteScopeStats.expired}</div>
                       <div className="sg-stat-label" style={{ ...styles.statLabel, color: '#fca5a5', fontWeight: 700 }}>
-                        Purge Expired Keys
+                        Purge Expired{deleteScopeTag}
                       </div>
                     </div>
                   </div>
                   <div
                     className="sg-stat-card"
-                    onClick={() => handleQuickBulkDelete('unused')}
+                    onClick={() => handleQuickBulkDelete('unused', deleteTargetArg)}
                     style={{
                       ...styles.statCard,
                       cursor: 'pointer',
@@ -8081,16 +8154,16 @@ export default function RymonConnect() {
                   >
                     <div className="sg-stat-icon-frame" style={{ ...styles.statIconFrame, color: '#eab308' }}><IconTrash size={16} color="#eab308" /></div>
                     <div>
-                      <div className="sg-stat-num" style={{ ...styles.statNum, color: '#eab308' }}>{stats.unused}</div>
+                      <div className="sg-stat-num" style={{ ...styles.statNum, color: '#eab308' }}>{deleteScopeStats.unused}</div>
                       <div className="sg-stat-label" style={{ ...styles.statLabel, color: '#fde047', fontWeight: 700 }}>
-                        Purge Unused Keys
+                        Purge Unused{deleteScopeTag}
                       </div>
                     </div>
                   </div>
                   {isRootOwner && (
                     <div
                       className="sg-stat-card"
-                      onClick={() => handleQuickBulkDelete('all')}
+                      onClick={() => handleQuickBulkDelete('all', deleteTargetArg)}
                       style={{
                         ...styles.statCard,
                         cursor: 'pointer',
@@ -8100,9 +8173,9 @@ export default function RymonConnect() {
                     >
                       <div className="sg-stat-icon-frame" style={{ ...styles.statIconFrame, color: '#ffffff' }}><IconTrash size={16} color="#ffffff" /></div>
                       <div>
-                        <div className="sg-stat-num" style={{ ...styles.statNum, color: '#ffffff' }}>{stats.total}</div>
+                        <div className="sg-stat-num" style={{ ...styles.statNum, color: '#ffffff' }}>{deleteScopeStats.total}</div>
                         <div className="sg-stat-label" style={{ ...styles.statLabel, color: '#fecaca', fontWeight: 800 }}>
-                          Wipe All Keys (Owner)
+                          {isScopedDeleteUser ? `Wipe @${targetDeleteUser} Keys` : 'Wipe All Platform Keys'}
                         </div>
                       </div>
                     </div>
@@ -8122,17 +8195,17 @@ export default function RymonConnect() {
                       >
                         <option value="__ALL__">
                           {isRootOwner
-                            ? '🌐 ALL USERS (Entire Platform)'
+                            ? `🌐 ALL USERS (Entire Platform • ${stats.total} keys)`
                             : isOwner
-                            ? '🌐 ALL IN MY TEAM (Me + My Downline)'
+                            ? `🌐 ALL IN MY TEAM (${stats.total} keys)`
                             : isAdmin
-                            ? '🌐 ALL IN MY ADMIN TEAM (Me + My Resellers)'
-                            : `👤 My Keys (@${currentUser?.username})`}
+                            ? `🌐 ALL IN MY ADMIN TEAM (${stats.total} keys)`
+                            : `👤 My Keys (@${currentUser?.username} • ${stats.total} keys)`}
                         </option>
                         {(isOwner || isAdmin) &&
-                          usersList.map((u) => (
-                            <option key={u.id} value={u.username}>
-                              @{u.username} ({String(u.role || 'user').toUpperCase()})
+                          deleteCreatorOptions.map((u) => (
+                            <option key={u.username} value={u.username}>
+                              @{u.username} ({u.role} • {u.count} key{u.count === 1 ? '' : 's'})
                             </option>
                           ))}
                       </select>
@@ -8147,16 +8220,25 @@ export default function RymonConnect() {
                         onChange={(e) => setDeleteKeyType(e.target.value as any)}
                         style={styles.selectInput}
                       >
-                        <option value="expired">🔴 Expired Keys Only ({stats.expired} in scope)</option>
-                        <option value="unused">🟡 Unused / Waiting Keys Only ({stats.unused} in scope)</option>
+                        <option value="expired">
+                          🔴 Expired Keys Only ({deleteScopeStats.expired}{isScopedDeleteUser ? ` for @${targetDeleteUser}` : ' in scope'})
+                        </option>
+                        <option value="unused">
+                          🟡 Unused / Waiting Keys Only ({deleteScopeStats.unused}{isScopedDeleteUser ? ` for @${targetDeleteUser}` : ' in scope'})
+                        </option>
                         {isRootOwner && (
-                          <option value="all">💥 ALL Keys Including Active ({stats.total} in scope — Root Owner Only)</option>
+                          <option value="all">
+                            {isScopedDeleteUser
+                              ? `💥 ALL @${targetDeleteUser} Keys Including Active (${deleteScopeStats.total} key${deleteScopeStats.total === 1 ? '' : 's'})`
+                              : `💥 ALL Keys Including Active (${deleteScopeStats.total} total — Root Owner Only)`}
+                          </option>
                         )}
                       </select>
                     </div>
 
                     <button
                       onClick={handleApplyDeleteUserKeys}
+                      disabled={selectedTypeCount === 0}
                       className="sg-cta-glow"
                       style={{
                         ...styles.submitBtn,
@@ -8164,13 +8246,20 @@ export default function RymonConnect() {
                         background: 'linear-gradient(135deg, #ef4444 0%, #b91c1c 100%)',
                         border: '1px solid rgba(252, 165, 165, 0.4)',
                         boxShadow: '0 10px 24px -6px rgba(239, 68, 68, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.25)',
-                        color: '#fff'
+                        color: '#fff',
+                        opacity: selectedTypeCount === 0 ? 0.55 : 1,
+                        cursor: selectedTypeCount === 0 ? 'not-allowed' : 'pointer'
                       }}
                     >
-                      🧹 Execute Key Purge Now
+                      {isScopedDeleteUser
+                        ? `🧹 Purge @${targetDeleteUser} (${selectedTypeCount} ${deleteKeyType} key${selectedTypeCount === 1 ? '' : 's'})`
+                        : `🧹 Execute Key Purge Now (${selectedTypeCount} ${deleteKeyType})`}
                     </button>
                   </div>
                 </div>
+                    </>
+                  )
+                })()}
               </div>
             )}
 
@@ -8198,9 +8287,23 @@ export default function RymonConnect() {
                         <option value="__ALL__">
                           ⚡ ALL ACTIVE KEYS &gt; 3 DAYS ({keysList.filter((k) => canBulkExtendKeyByDays(k, extendAmount) && (currentUser?.role !== 'reseller' || (k.creator_username || '').toLowerCase() === (currentUser.username || '').toLowerCase())).length} Keys • Skips Unused &amp; &lt;=3d)
                         </option>
+                        {(isOwner || isAdmin) &&
+                          uniqueKeyCreators.map((creator) => {
+                            const eligibleCount = keysList.filter(
+                              (k) =>
+                                (k.creator_username || '').toLowerCase() === creator.toLowerCase() &&
+                                canBulkExtendKeyByDays(k, extendAmount)
+                            ).length
+                            if (eligibleCount === 0) return null
+                            return (
+                              <option key={`__USER__:${creator}`} value={`__USER__:${creator}`}>
+                                👤 ALL @{creator} KEYS &gt; 3 DAYS ({eligibleCount} Key{eligibleCount === 1 ? '' : 's'})
+                              </option>
+                            )
+                          })}
                         {keysList.map((k) => (
                           <option key={k.license_key} value={k.license_key}>
-                            {k.license_key} ({k.game} • {k.plan_duration} • {k.devices_max || 1} Dev)
+                            {k.license_key} ({k.game} • {k.plan_duration} • @{k.creator_username} • {k.devices_max || 1} Dev)
                           </option>
                         ))}
                       </select>
@@ -8227,7 +8330,14 @@ export default function RymonConnect() {
                     {(() => {
                       const selectedKeyObj = keysList.find((k) => k.license_key === targetExtendKey)
                       const isBulkAll = targetExtendKey === '__ALL__'
-                      const creatorFilter = currentUser?.role === 'reseller' ? currentUser.username : undefined
+                      const isBulkUser = targetExtendKey.startsWith('__USER__:')
+                      const bulkUserTarget = isBulkUser ? targetExtendKey.slice('__USER__:'.length).trim().toLowerCase() : ''
+                      const creatorFilter =
+                        currentUser?.role === 'reseller'
+                          ? currentUser.username
+                          : isBulkUser
+                          ? bulkUserTarget
+                          : undefined
                       const activeTargets = keysList.filter((k) => {
                         if (!canBulkExtendKeyByDays(k, extendAmount)) return false
                         if (creatorFilter && (k.creator_username || '').toLowerCase() !== creatorFilter.toLowerCase()) return false
@@ -8254,7 +8364,7 @@ export default function RymonConnect() {
                           ),
                         0
                       )
-                      const finalCost = isOwner ? 0 : isBulkAll ? bulkCost : targetExtendKey ? singleCost : 0
+                      const finalCost = isOwner ? 0 : (isBulkAll || isBulkUser) ? bulkCost : targetExtendKey ? singleCost : 0
                       const actorWallet = walletBalance ?? currentUser?.balance ?? 0
                       const isInsufficient = !isOwner && finalCost > actorWallet
 
@@ -8297,16 +8407,20 @@ export default function RymonConnect() {
 
                     <button
                       onClick={handleApplyExtendKey}
-                      disabled={extendLoading || !targetExtendKey}
+                      disabled={extendLoading || bulkExtendBusy || !targetExtendKey}
                       className="sg-cta-glow"
                       style={{
                         ...styles.submitBtn,
                         marginTop: '20px',
-                        opacity: extendLoading || !targetExtendKey ? 0.55 : 1,
-                        cursor: extendLoading || !targetExtendKey ? 'not-allowed' : 'pointer'
+                        opacity: extendLoading || bulkExtendBusy || !targetExtendKey ? 0.55 : 1,
+                        cursor: extendLoading || bulkExtendBusy || !targetExtendKey ? 'not-allowed' : 'pointer'
                       }}
                     >
-                      {extendLoading ? 'Extending Key...' : 'Extend Key Expiration'}
+                      {extendLoading
+                        ? 'Extending Key...'
+                        : bulkExtendBusy
+                        ? 'Extending Keys...'
+                        : 'Extend Key Expiration'}
                     </button>
                   </div>
                 </div>
