@@ -29,7 +29,10 @@ import {
   resolveUserLimits,
   resolveEffectivePriceMap,
   KEY_HEARTBEAT_TIMEOUT_MS,
-  isLicenseKeyActivelyPlaying
+  isLicenseKeyActivelyPlaying,
+  type CreatorAccountStatusShape,
+  type CreatorBlockReason,
+  getCreatorAccountBlockReason
 } from './rymonKeyMath.ts'
 
 export {
@@ -62,7 +65,10 @@ export {
   resolveUserLimits,
   resolveEffectivePriceMap,
   KEY_HEARTBEAT_TIMEOUT_MS,
-  isLicenseKeyActivelyPlaying
+  isLicenseKeyActivelyPlaying,
+  type CreatorAccountStatusShape,
+  type CreatorBlockReason,
+  getCreatorAccountBlockReason
 }
 
 // ============================================================================
@@ -122,6 +128,7 @@ const MUTATION_INVALIDATIONS: Record<string, readonly string[]> = {
   rpc_rymon_reset_hwid: ['licenses:', 'activities:'],
   rpc_rymon_delete_single_key: ['licenses:', 'activities:', 'db_health:'],
   rpc_rymon_bulk_delete_keys: ['licenses:', 'activities:', 'db_health:'],
+  rpc_rymon_bulk_ban_keys: ['licenses:', 'activities:'],
   rpc_rymon_ban_unban: ['licenses:', 'accounts:', 'accounts_raw:', 'activities:'],
   rpc_rymon_extend_key: ['licenses:', 'accounts:', 'accounts_raw:', 'activities:'],
   rpc_rymon_toggle_pause_key: ['licenses:', 'activities:'],
@@ -352,6 +359,7 @@ export interface RymonLicense {
   status: 'ACTIVE' | 'WAITING' | 'EXPIRED' | 'BANNED' | 'PAUSED'
   is_paused?: boolean
   paused_at?: string | null   // DB-persisted freeze timestamp (device-agnostic)
+  pause_reason?: string | null
   expires_at: string | null
   last_heartbeat?: string
   created_at?: string
@@ -2705,7 +2713,22 @@ export async function renewUserSubscriptionBackend(
     }
   }
   matched.expires_at = newExpIso
+  matched.status = 'ACTIVE'
   saveStoredAccounts(accounts)
+  const storedLics = getStoredLicenses()
+  storedLics.forEach((l) => {
+    if (
+      String(l.creator_username || '').toLowerCase() === matched.username.toLowerCase() &&
+      l.status !== 'BANNED' &&
+      l.pause_reason === 'ACCOUNT_EXPIRED'
+    ) {
+      l.is_paused = false
+      l.paused_at = null
+      l.pause_reason = null
+      l.status = l.expires_at ? 'ACTIVE' : 'WAITING'
+    }
+  })
+  saveStoredLicenses(storedLics)
   return {
     success: true,
     newExpiresAt: newExpIso,
@@ -2896,10 +2919,12 @@ export async function deleteLicenseBackend(
 
 export async function deleteAccountBackend(
   targetUsername: string,
-  actor: RymonAccount
-): Promise<{ success: boolean; error?: string }> {
+  actor: RymonAccount,
+  options?: { cascadeDownlines?: boolean }
+): Promise<{ success: boolean; deletedKeysCount?: number; deletedAccountsCount?: number; message?: string; error?: string }> {
   const cleanTarget = (targetUsername || '').trim()
   const cleanActor = actor?.username?.trim() || ''
+  const cascadeDownlines = Boolean(options?.cascadeDownlines)
 
   if (!cleanTarget) {
     return { success: false, error: 'Target username is required.' }
@@ -2953,13 +2978,18 @@ export async function deleteAccountBackend(
     }
   }
 
+  let deletedKeysCount = 0
+  let deletedAccountsCount = 1
+  let rpcMessage = ''
+
   // 3. Supabase Deletion via session-authenticated SECURITY DEFINER RPC
   if (supabase) {
     try {
       const { data: rpcRes, error: rpcErr } = await callSupabaseRpc('rpc_rymon_delete_account', {
         p_target_username: cleanTarget,
         p_actor_username: actor?.username || cleanActor || 'debajoyti',
-        p_session_token: sessionToken
+        p_session_token: sessionToken,
+        p_cascade_downlines: cascadeDownlines
       })
 
       if (rpcErr) {
@@ -2968,19 +2998,51 @@ export async function deleteAccountBackend(
       if (rpcRes && !rpcRes.success) {
         return { success: false, error: rpcRes.error || 'Failed to delete account' }
       }
+      if (rpcRes) {
+        deletedKeysCount = Number(rpcRes.deleted_keys_count || 0)
+        deletedAccountsCount = Number(rpcRes.deleted_accounts_count || 1)
+        rpcMessage = String(rpcRes.message || '')
+      }
     } catch (e: any) {
       return { success: false, error: e?.message || 'Database deletion error' }
     }
   }
 
-  // 4. Local Storage Cleanup
-  const stored = getStoredAccounts().filter((a) => (a.username || '').toLowerCase() !== cleanTarget.toLowerCase())
-  saveStoredAccounts(stored)
+  // 4. Local Storage Cleanup (remove deleted account(s), purge their keys, reparent if non-cascading)
+  const storedAccounts = getStoredAccounts()
+  const doomedSet = cascadeDownlines
+    ? getDownlineUsernamesSync(cleanTarget, storedAccounts, true)
+    : new Set([cleanTarget.toLowerCase()])
+  doomedSet.delete('debajoyti')
+  if (!isRootActor) doomedSet.delete('ryzen')
 
-  // Clear any custom pricing set for this user
-  clearUserCustomPriceMap(cleanTarget)
+  const remainingAccounts = storedAccounts
+    .filter((a) => !doomedSet.has(String(a.username || '').toLowerCase()))
+    .map((a) => {
+      if (!cascadeDownlines && String(a.uplink || '').toLowerCase() === cleanTarget.toLowerCase()) {
+        return { ...a, uplink: targetRow?.uplink || cleanActor || 'debajoyti' }
+      }
+      return a
+    })
+  saveStoredAccounts(remainingAccounts)
 
-  return { success: true }
+  const storedLics = getStoredLicenses()
+  const remainingLics = storedLics.filter((l) => !doomedSet.has(String(l.creator_username || '').toLowerCase()))
+  if (!supabase) {
+    deletedKeysCount = storedLics.length - remainingLics.length
+    deletedAccountsCount = storedAccounts.length - remainingAccounts.length
+  }
+  saveStoredLicenses(remainingLics)
+
+  // Clear any custom pricing set for deleted user(s)
+  doomedSet.forEach((uname) => clearUserCustomPriceMap(uname))
+
+  return {
+    success: true,
+    deletedKeysCount,
+    deletedAccountsCount,
+    message: rpcMessage || `Deleted @${cleanTarget} and permanently purged ${deletedKeysCount} license key(s).`
+  }
 }
 
 export async function bulkDeleteKeysWithResult(
@@ -3047,6 +3109,97 @@ export async function bulkDeleteKeysBackend(
   return res.success ? res.count : 0
 }
 
+export async function bulkBanKeysWithResult(
+  banState: boolean,
+  creatorFilter: string = '__ALL__',
+  actorUsername: string = 'debajoyti'
+): Promise<{ success: boolean; count: number; message: string }> {
+  const cleanActor = (actorUsername || 'debajoyti').trim()
+  const cleanFilter = (creatorFilter || '__ALL__').trim()
+  const isAllScope = cleanFilter === '__ALL__' || cleanFilter === ''
+  const isRootOwner = cleanActor.toLowerCase() === 'debajoyti'
+
+  if (!isRootOwner && cleanFilter.toLowerCase() === 'debajoyti') {
+    return { success: false, count: 0, message: 'Permission Denied: Root Founder keys are protected.' }
+  }
+
+  if (supabase) {
+    try {
+      const { data: rpcRes, error: rpcErr } = await callSupabaseRpc('rpc_rymon_bulk_ban_keys', {
+        p_ban_state: banState,
+        p_creator_filter: isAllScope ? null : cleanFilter,
+        p_session_token: getStoredSessionToken()
+      })
+      if (rpcErr || !rpcRes || !rpcRes.success) {
+        return {
+          success: false,
+          count: 0,
+          message: rpcErr?.message || rpcRes?.message || rpcRes?.error || 'Failed to update keys.'
+        }
+      }
+      return {
+        success: true,
+        count: Number(rpcRes.count || 0),
+        message: String(rpcRes.message || `${banState ? 'Banned' : 'Unbanned'} ${rpcRes.count || 0} key(s).`)
+      }
+    } catch (e: any) {
+      return { success: false, count: 0, message: e?.message || 'Database error updating keys.' }
+    }
+  }
+
+  const stored = getStoredLicenses()
+  const allAccs = getStoredAccounts()
+  const allowedCreators = isRootOwner ? null : getDownlineUsernamesSync(cleanActor, allAccs, true)
+  if (allowedCreators) allowedCreators.delete('debajoyti')
+  const nowMs = Date.now()
+  let affected = 0
+
+  stored.forEach((l) => {
+    const creator = String(l.creator_username || '').toLowerCase()
+    if (allowedCreators && !allowedCreators.has(creator)) return
+    if (!isAllScope && creator !== cleanFilter.toLowerCase()) return
+
+    if (banState && l.status !== 'BANNED') {
+      l.is_paused = isLicenseEffectivelyPaused(l)
+      l.paused_at = l.is_paused ? l.paused_at || new Date(nowMs).toISOString() : l.paused_at
+      l.status = 'BANNED'
+      l.last_heartbeat = undefined
+      affected++
+    } else if (!banState && l.status === 'BANNED') {
+      const wasPaused = Boolean(l.is_paused)
+      if (wasPaused) {
+        const pausedAtMs = l.paused_at ? new Date(l.paused_at).getTime() : nowMs
+        const expMs = l.expires_at ? new Date(l.expires_at).getTime() : NaN
+        if (Number.isFinite(expMs) && expMs <= pausedAtMs) {
+          l.status = 'EXPIRED'
+          l.is_paused = false
+          l.paused_at = null
+          l.pause_reason = null
+        } else {
+          l.status = 'PAUSED'
+        }
+      } else if (!l.expires_at) {
+        l.status = 'WAITING'
+        l.pause_reason = null
+      } else if (new Date(l.expires_at).getTime() <= nowMs) {
+        l.status = 'EXPIRED'
+        l.pause_reason = null
+      } else {
+        l.status = 'ACTIVE'
+        l.pause_reason = null
+      }
+      affected++
+    }
+  })
+
+  saveStoredLicenses(stored)
+  return {
+    success: true,
+    count: affected,
+    message: `${banState ? 'Banned' : 'Unbanned'} ${affected} key(s)${!isAllScope ? ` (@${cleanFilter})` : ''}.`
+  }
+}
+
 export async function toggleBanStatusBackend(
   target: string,
   type: 'user' | 'key',
@@ -3098,6 +3251,27 @@ export async function toggleBanStatusBackend(
       }
       u.status = status
       saveStoredAccounts(users)
+      const storedLics = getStoredLicenses()
+      const nowIso = new Date().toISOString()
+      const nowMs = Date.now()
+      storedLics.forEach((l) => {
+        if (String(l.creator_username || '').toLowerCase() !== cleanTarget.toLowerCase()) return
+        if (isBan) {
+          l.last_heartbeat = undefined
+          if (l.status === 'ACTIVE' && !l.is_paused && l.expires_at && new Date(l.expires_at).getTime() > nowMs) {
+            l.is_paused = true
+            l.paused_at = nowIso
+            l.pause_reason = 'ACCOUNT_BANNED'
+            l.status = 'PAUSED'
+          }
+        } else if (l.status !== 'BANNED' && l.pause_reason === 'ACCOUNT_BANNED') {
+          l.is_paused = false
+          l.paused_at = null
+          l.pause_reason = null
+          l.status = l.expires_at ? (new Date(l.expires_at).getTime() <= nowMs ? 'EXPIRED' : 'ACTIVE') : 'WAITING'
+        }
+      })
+      saveStoredLicenses(storedLics)
     }
   } else {
     const lics = getStoredLicenses()

@@ -127,12 +127,15 @@ async function verifyDaemonSessionOrSecret(req, payload = {}) {
 
     const { data: acc } = await supabase
       .from('rymon_accounts')
-      .select('id, username, role, status')
+      .select('id, username, role, status, expires_at')
       .eq('id', sess.account_id)
       .eq('status', 'ACTIVE')
       .maybeSingle()
 
     if (!acc) return { ok: false }
+    if (acc.role !== 'owner' && acc.expires_at && new Date(acc.expires_at).getTime() <= Date.now()) {
+      return { ok: false }
+    }
     return { ok: true, mode: 'session', account: acc, role: acc.role }
   } catch {
     return { ok: false }
@@ -237,11 +240,35 @@ function formatDurationShort(ms) {
 }
 
 const KEY_HEARTBEAT_TIMEOUT_MS = 90000
+const SYSTEM_EXEMPT_CREATORS = new Set(['rymon', 'system'])
 
-function isActivelyPlaying(lic) {
+function getCreatorBlockReason(creatorUsername, accountsByLower, autoPauseOnExpiry = true) {
+  const creator = String(creatorUsername || '').trim().toLowerCase()
+  if (!creator || SYSTEM_EXEMPT_CREATORS.has(creator)) return null
+  if (!accountsByLower) return null
+  const acc = accountsByLower.get(creator)
+  if (!acc) {
+    return creator === 'debajoyti' ? null : `Creator account @${creator} was deleted — key disabled.`
+  }
+  if (creator !== 'debajoyti' && String(acc.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
+    return `Seller @${acc.username || creator} is banned/suspended — key disabled.`
+  }
+  if (String(acc.role || '').toLowerCase() !== 'owner' && autoPauseOnExpiry && acc.expires_at) {
+    const expMs = new Date(acc.expires_at).getTime()
+    if (!Number.isNaN(expMs) && expMs <= Date.now()) {
+      return `Seller subscription expired — paused until @${acc.username || creator} renews.`
+    }
+  }
+  return null
+}
+
+function isActivelyPlaying(lic, accountsByLower = null, autoPauseOnExpiry = true) {
   if (!lic) return false
   const st = String(lic.status || '').toUpperCase()
   if (st !== 'ACTIVE' || lic.is_paused || !String(lic.device_hwid || '').trim()) return false
+  if (accountsByLower && getCreatorBlockReason(lic.creator_username, accountsByLower, autoPauseOnExpiry)) {
+    return false
+  }
   if (lic.expires_at) {
     const expMs = new Date(lic.expires_at).getTime()
     if (!Number.isNaN(expMs) && expMs <= Date.now()) return false
@@ -250,6 +277,18 @@ function isActivelyPlaying(lic) {
   const hbMs = new Date(lic.last_heartbeat).getTime()
   if (Number.isNaN(hbMs)) return false
   return Date.now() - hbMs <= KEY_HEARTBEAT_TIMEOUT_MS
+}
+
+async function fetchAccountsMapByLower() {
+  const { data } = await supabase
+    .from('rymon_accounts')
+    .select('username, role, status, expires_at')
+  const map = new Map()
+  for (const row of data || []) {
+    const u = String(row?.username || '').trim().toLowerCase()
+    if (u) map.set(u, row)
+  }
+  return map
 }
 
 function buildCustomerInlineKeyboard(isReseller, isOwner) {
@@ -557,6 +596,15 @@ async function handleKeyHwidReset(rawKey, isOwnerOverride, actorLabel, chatId = 
     return `🚫 <b>Key Suspended:</b> <code>${cleanKey}</code> is BANNED and cannot be reset.`
   }
 
+  if (!isOwnerOverride) {
+    const accountsByLower = await fetchAccountsMapByLower()
+    const autoPause = policy.auto_pause_keys_on_reseller_expiry !== false
+    const blockMsg = getCreatorBlockReason(licRecord.creator_username, accountsByLower, autoPause)
+    if (blockMsg) {
+      return `🔒 <b>Reset Blocked:</b> ${blockMsg}`
+    }
+  }
+
   const isExpired =
     licRecord.status === 'EXPIRED' ||
     Boolean(licRecord.expires_at && new Date(licRecord.expires_at).getTime() <= nowMs)
@@ -674,6 +722,13 @@ async function processUpdate(upd) {
   const isOwnerChat = chatId === OWNER_CHAT_ID
 
   const linkedReseller = await resolveTelegramReseller(chatId)
+  const isResellerActive = Boolean(
+    linkedReseller &&
+      String(linkedReseller.status || 'ACTIVE').toUpperCase() === 'ACTIVE' &&
+      (linkedReseller.role === 'owner' ||
+        !linkedReseller.expires_at ||
+        new Date(linkedReseller.expires_at).getTime() > Date.now())
+  )
   const isResellerChat = Boolean(linkedReseller)
 
   let text = String(msg.text || '').trim()
@@ -799,6 +854,7 @@ async function processUpdate(upd) {
       `• <code>/addbal &lt;CHAT_ID_OR_USER&gt; &lt;amount&gt;</code>`,
       `• <code>/renew &lt;CHAT_ID_OR_USER&gt; &lt;30d|60d&gt;</code>`,
       `• <code>/banuser &lt;CHAT_ID_OR_USER&gt;</code> | <code>/unbanuser &lt;CHAT_ID_OR_USER&gt;</code>`,
+      `• <code>/pauseuser &lt;USER&gt;</code> | <code>/resumeuser &lt;USER&gt;</code> | <code>/deluser &lt;USER&gt;</code>`,
       `• <code>/gen 1d|3d|7d|15d|30d|2h</code> [game]`,
       `• <code>/purgekeys [days]</code> — Clean expired short-term keys`,
       `• <code>/pause KEY</code> | <code>/resume KEY</code> | <code>/reset KEY</code>`
@@ -918,6 +974,30 @@ async function processUpdate(upd) {
         chatId,
         `🔒 <b>Reseller Access Required</b>\n\nYour Telegram Chat ID (<code>${chatId}</code>) is not linked to a Reseller account yet.\n• Tap <b>💼 Apply for Reseller</b> below, or\n• If you already have a website account, type <code>/login username password</code>.`,
         buildCustomerInlineKeyboard(false, false)
+      )
+      return
+    }
+
+    if (String(activeAccount.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
+      await sendTelegramReply(
+        chatId,
+        `🚫 <b>Account Suspended / Banned</b>\n\nAccount <b>@${activeAccount.username}</b> has been banned by the Administrator. All reseller tools and active keys are disabled.`
+      )
+      return
+    }
+
+    const isSellerSubExpired =
+      activeAccount.role !== 'owner' &&
+      Boolean(activeAccount.expires_at && new Date(activeAccount.expires_at).getTime() <= Date.now())
+
+    if (
+      isSellerSubExpired &&
+      !lowerText.startsWith('/wallet') &&
+      !lowerText.startsWith('/me')
+    ) {
+      await sendTelegramReply(
+        chatId,
+        `⏰ <b>Subscription Expired</b>\n\nYour subscription for <b>@${activeAccount.username}</b> expired on ${new Date(activeAccount.expires_at).toLocaleDateString('en-IN')}. Contact @montage007pc to renew (30D / 60D) and restore your keys.`
       )
       return
     }
@@ -1133,7 +1213,7 @@ async function processUpdate(upd) {
   if (lowerText.startsWith('/reset')) {
     const parts = text.split(/\s+/)
     const targetKey = (parts[1] || '').trim().toUpperCase()
-    const reply = await handleKeyHwidReset(targetKey, isOwnerChat, senderUser, chatId, linkedReseller)
+    const reply = await handleKeyHwidReset(targetKey, isOwnerChat, senderUser, chatId, isResellerActive ? linkedReseller : null)
     await sendTelegramReply(chatId, reply)
     return
   }
@@ -1145,13 +1225,15 @@ async function processUpdate(upd) {
       await sendTelegramReply(chatId, `ℹ️ Usage: <code>/check RYMON-XXXX-XXXX</code>`)
       return
     }
-    const [{ data: found }, logMap] = await Promise.all([
+    const [{ data: found }, logMap, accountsByLower, policy] = await Promise.all([
       supabase
         .from('rymon_licenses')
         .select('license_key, status, is_paused, paused_at, game, plan_duration, creator_username, device_hwid, expires_at, last_heartbeat')
         .ilike('license_key', queryKey)
         .maybeSingle(),
-      getSystemConfigValue('hwid_reset_daily_log', {})
+      getSystemConfigValue('hwid_reset_daily_log', {}),
+      fetchAccountsMapByLower(),
+      getSystemConfigValue('sovereign_security_policy', {})
     ])
     if (!found) {
       await sendTelegramReply(chatId, `❌ Key <code>${queryKey}</code> not found in database.`)
@@ -1160,10 +1242,19 @@ async function processUpdate(upd) {
     const exactKey = found.license_key.toUpperCase()
     const recent = (logMap[exactKey] || []).filter((ts) => Date.now() - Number(ts) < 86400000)
     const leftToday = Math.max(0, 2 - recent.length)
-    const playing = isActivelyPlaying(found)
+    const autoPause = policy.auto_pause_keys_on_reseller_expiry !== false
+    const creatorBlock = getCreatorBlockReason(found.creator_username, accountsByLower, autoPause)
+    const playing = isActivelyPlaying(found, accountsByLower, autoPause)
+    const effectiveStatus = found.status === 'BANNED'
+      ? 'BANNED'
+      : creatorBlock
+      ? `LOCKED (${creatorBlock})`
+      : playing
+      ? '🟢 PLAYING NOW'
+      : found.status
     const isCreator =
       isOwnerChat ||
-      Boolean(linkedReseller?.username && found.creator_username && linkedReseller.username.toLowerCase() === found.creator_username.toLowerCase())
+      Boolean(isResellerActive && linkedReseller?.username && found.creator_username && linkedReseller.username.toLowerCase() === found.creator_username.toLowerCase())
     const hwidDisplay = found.device_hwid
       ? isCreator
         ? found.device_hwid
@@ -1172,7 +1263,7 @@ async function processUpdate(upd) {
     const reply = [
       `🔍 <b>KEY INSPECTION:</b> <code>${found.license_key}</code>`,
       ``,
-      `• <b>Status:</b> ${playing ? '🟢 PLAYING NOW' : found.status}`,
+      `• <b>Status:</b> ${effectiveStatus}`,
       `• <b>Game:</b> ${found.game}`,
       `• <b>Plan:</b> ${found.plan_duration} (Max 30D)`,
       `• <b>Seller:</b> @${found.creator_username}`,
@@ -1199,6 +1290,9 @@ async function processUpdate(upd) {
     lowerText.startsWith('/invite') ||
     lowerText.startsWith('/banuser') ||
     lowerText.startsWith('/unbanuser') ||
+    lowerText.startsWith('/pauseuser') ||
+    lowerText.startsWith('/resumeuser') ||
+    lowerText.startsWith('/deluser') ||
     lowerText.startsWith('/broadcast') ||
     lowerText.startsWith('/purgekeys') ||
     lowerText.startsWith('/clean')
@@ -1212,11 +1306,18 @@ async function processUpdate(upd) {
     }
 
     if (lowerText.startsWith('/status')) {
-      const [{ data: lics }, { data: usrs }, bindings] = await Promise.all([
-        supabase.from('rymon_licenses').select('status, is_paused, paused_at, expires_at, device_hwid, last_heartbeat'),
-        supabase.from('rymon_accounts').select('id'),
-        getSystemConfigValue('telegram_reseller_bindings', {})
+      const [{ data: lics }, { data: usrs }, bindings, policy] = await Promise.all([
+        supabase.from('rymon_licenses').select('status, is_paused, paused_at, expires_at, device_hwid, last_heartbeat, creator_username'),
+        supabase.from('rymon_accounts').select('id, username, role, status, expires_at'),
+        getSystemConfigValue('telegram_reseller_bindings', {}),
+        getSystemConfigValue('sovereign_security_policy', {})
       ])
+      const autoPause = policy.auto_pause_keys_on_reseller_expiry !== false
+      const accountsByLower = new Map()
+      for (const row of usrs || []) {
+        const u = String(row?.username || '').trim().toLowerCase()
+        if (u) accountsByLower.set(u, row)
+      }
       const allLics = lics || []
       const nowMs = Date.now()
       const isRowExpired = (k) => {
@@ -1231,11 +1332,22 @@ async function processUpdate(upd) {
         }
         return Boolean(k.expires_at && new Date(k.expires_at).getTime() <= nowMs)
       }
-      const playingCount = allLics.filter((k) => isActivelyPlaying(k)).length
+      const playingCount = allLics.filter((k) => isActivelyPlaying(k, accountsByLower, autoPause)).length
       const unusedCount = allLics.filter((k) => k.status === 'WAITING').length
       const expiredCount = allLics.filter((k) => isRowExpired(k)).length
-      const pausedCount = allLics.filter((k) => k.status !== 'BANNED' && (k.status === 'PAUSED' || k.is_paused) && !isRowExpired(k)).length
-      const activeCount = allLics.filter((k) => k.status === 'ACTIVE' && !k.is_paused && !isRowExpired(k)).length
+      const pausedCount = allLics.filter(
+        (k) =>
+          k.status !== 'BANNED' &&
+          !isRowExpired(k) &&
+          (k.status === 'PAUSED' || k.is_paused || Boolean(k.status !== 'WAITING' && getCreatorBlockReason(k.creator_username, accountsByLower, autoPause)))
+      ).length
+      const activeCount = allLics.filter(
+        (k) =>
+          k.status === 'ACTIVE' &&
+          !k.is_paused &&
+          !isRowExpired(k) &&
+          !getCreatorBlockReason(k.creator_username, accountsByLower, autoPause)
+      ).length
       const reply = [
         `📊 <b>RYMON OFFICIAL — LIVE PLATFORM STATUS</b>`,
         ``,
@@ -1284,14 +1396,19 @@ async function processUpdate(upd) {
 
     if (lowerText.startsWith('/playing')) {
       const cutoffIso = new Date(Date.now() - KEY_HEARTBEAT_TIMEOUT_MS).toISOString()
-      const { data: activeLics } = await supabase
-        .from('rymon_licenses')
-        .select('license_key, status, is_paused, expires_at, device_hwid, last_heartbeat, game, creator_username')
-        .eq('status', 'ACTIVE')
-        .eq('is_paused', false)
-        .not('last_heartbeat', 'is', null)
-        .gte('last_heartbeat', cutoffIso)
-      const playingList = (activeLics || []).filter((l) => isActivelyPlaying(l))
+      const [{ data: activeLics }, accountsByLower, policy] = await Promise.all([
+        supabase
+          .from('rymon_licenses')
+          .select('license_key, status, is_paused, expires_at, device_hwid, last_heartbeat, game, creator_username')
+          .eq('status', 'ACTIVE')
+          .eq('is_paused', false)
+          .not('last_heartbeat', 'is', null)
+          .gte('last_heartbeat', cutoffIso),
+        fetchAccountsMapByLower(),
+        getSystemConfigValue('sovereign_security_policy', {})
+      ])
+      const autoPause = policy.auto_pause_keys_on_reseller_expiry !== false
+      const playingList = (activeLics || []).filter((l) => isActivelyPlaying(l, accountsByLower, autoPause))
       if (playingList.length === 0) {
         await sendTelegramReply(
           chatId,
@@ -1475,23 +1592,21 @@ async function processUpdate(upd) {
       }
       const bindings = await getSystemConfigValue('telegram_reseller_bindings', {})
       const resolvedUser = bindings[targetIdOrUser]?.username || targetIdOrUser
-      const { data: userRow } = await supabase
-        .from('rymon_accounts')
-        .select('id, username')
-        .ilike('username', resolvedUser)
-        .maybeSingle()
-      if (!userRow) {
-        await sendTelegramReply(chatId, `❌ Reseller <code>${resolvedUser}</code> not found.`)
+      const { data: renewRes, error: renewErr } = await supabase.rpc('rpc_rymon_renew_subscription', {
+        p_target_username: resolvedUser,
+        p_days: subDays,
+        p_actor_username: 'debajoyti',
+        p_fee: 0
+      })
+      if (renewErr || !renewRes?.success) {
+        await sendTelegramReply(chatId, `❌ ${renewRes?.error || renewErr?.message || `Failed to renew ${resolvedUser}.`}`)
         return
       }
-      const newExpIso = new Date(Date.now() + subDays * 86400000).toISOString()
-      await supabase
-        .from('rymon_accounts')
-        .update({ expires_at: newExpIso, status: 'ACTIVE', updated_at: new Date().toISOString() })
-        .eq('id', userRow.id)
+      const newExpDate = renewRes.expires_at ? new Date(renewRes.expires_at).toLocaleDateString('en-IN') : `${subDays} Days`
+      const restoredCount = Number(renewRes.restored_keys || 0)
       await sendTelegramReply(
         chatId,
-        `✅ Renewed @${userRow.username} subscription for <b>${subDays} Days</b> (Until ${new Date(newExpIso).toLocaleDateString('en-IN')})!`
+        `✅ Renewed <b>@${resolvedUser}</b> subscription by <b>${subDays} Days</b> (Until ${newExpDate})${restoredCount > 0 ? `\n▶️ Restored <b>${restoredCount}</b> frozen key(s).` : '!'}`
       )
       return
     }
@@ -1534,15 +1649,19 @@ async function processUpdate(upd) {
       const initBal = Math.max(0, parseInt(parts[2] || '0') || 0)
       const rand = generateCryptoSegment(6)
       const code = `RYMON-RES-${subDays}D-${rand}`
-      await supabase.from('rymon_referrals').insert({
-        code,
-        creator_username: 'debajoyti',
-        target_role: 'reseller',
-        initial_balance: initBal,
-        max_uses: 1,
-        times_used: 0,
-        is_active: true
+      const { data: refRes, error: refErr } = await supabase.rpc('rpc_rymon_create_referral', {
+        p_code: code,
+        p_target_role: 'reseller',
+        p_initial_balance: initBal,
+        p_max_uses: 1,
+        p_subscription_days: subDays,
+        p_actor_username: 'debajoyti',
+        p_actor_password: ''
       })
+      if (refErr || !refRes?.success) {
+        await sendTelegramReply(chatId, `❌ Failed to create invite: ${refRes?.error || refErr?.message || 'Database error'}`)
+        return
+      }
       await sendTelegramReply(
         chatId,
         [
@@ -1555,6 +1674,54 @@ async function processUpdate(upd) {
           `• <b>Starting Balance:</b> ₹${initBal.toLocaleString('en-IN')}`,
           `• <b>Redeem via:</b> @Rymon007bot`
         ].join('\n'),
+        buildOwnerInlineKeyboard()
+      )
+      return
+    }
+
+    if (lowerText.startsWith('/pauseuser') || lowerText.startsWith('/resumeuser')) {
+      const wantPause = lowerText.startsWith('/pauseuser')
+      const parts = text.split(/\s+/)
+      const targetIdOrUser = (parts[1] || '').trim()
+      if (!targetIdOrUser) {
+        await sendTelegramReply(chatId, `ℹ️ Usage: <code>/${wantPause ? 'pauseuser' : 'resumeuser'} &lt;CHAT_ID_OR_USERNAME&gt;</code>`)
+        return
+      }
+      const bindings = await getSystemConfigValue('telegram_reseller_bindings', {})
+      const resolvedUser = bindings[targetIdOrUser]?.username || targetIdOrUser
+      const { data: pRes, error: pErr } = await supabase.rpc('rpc_rymon_bulk_pause_keys', {
+        p_pause_state: wantPause,
+        p_actor_username: 'debajoyti',
+        p_creator_filter: resolvedUser
+      })
+      await sendTelegramReply(
+        chatId,
+        pErr || !pRes?.success
+          ? `❌ ${pRes?.message || pErr?.message || 'Failed to update user keys'}`
+          : `✅ <b>${pRes.message}</b>`,
+        buildOwnerInlineKeyboard()
+      )
+      return
+    }
+
+    if (lowerText.startsWith('/deluser')) {
+      const parts = text.split(/\s+/)
+      const targetIdOrUser = (parts[1] || '').trim()
+      if (!targetIdOrUser) {
+        await sendTelegramReply(chatId, `ℹ️ Usage: <code>/deluser &lt;CHAT_ID_OR_USERNAME&gt;</code>`)
+        return
+      }
+      const bindings = await getSystemConfigValue('telegram_reseller_bindings', {})
+      const resolvedUser = bindings[targetIdOrUser]?.username || targetIdOrUser
+      const { data: delRes, error: delErr } = await supabase.rpc('rpc_rymon_delete_account', {
+        p_target_username: resolvedUser,
+        p_actor_username: 'debajoyti'
+      })
+      await sendTelegramReply(
+        chatId,
+        delErr || !delRes?.success
+          ? `❌ ${delRes?.error || delErr?.message || 'Failed to delete user'}`
+          : `🗑️ <b>${delRes.message || `Deleted @${resolvedUser}`}</b>`,
         buildOwnerInlineKeyboard()
       )
       return

@@ -25,7 +25,8 @@ import {
   getPermittedAppsForUser,
   formatUserAppAccessBadge,
   resolveUserLimits,
-  resolveEffectivePriceMap
+  resolveEffectivePriceMap,
+  getCreatorAccountBlockReason
 } from '../src/lib/rymonKeyMath.ts'
 import { inferIslandTone } from '../src/lib/rymonIslandBus.ts'
 
@@ -1244,6 +1245,76 @@ describe('Dynamic Island Toast Tone Inference', () => {
     assert.equal(inferIslandTone('Session expired — please sign in again.'), 'danger')
     assert.equal(inferIslandTone('⚠️ Daily limit reached'), 'warning')
     assert.equal(inferIslandTone('🔒 Permission Denied: Only Root Owner (@debajoyti) can edit.'), 'warning')
+  })
+})
+
+describe('Creator Account Lifecycle & Cascading Key Blocking', () => {
+  const now = Date.UTC(2026, 11, 16, 15, 0, 0)
+  const freshHb = new Date(now - 20000).toISOString()
+  const futureExp = new Date(now + 86400000).toISOString()
+  const pastExp = new Date(now - 3600000).toISOString()
+
+  const accountsMap = new Map([
+    ['debajoyti', { username: 'debajoyti', role: 'owner', status: 'ACTIVE', expires_at: pastExp }],
+    ['ryzen', { username: 'RYZEN', role: 'owner', status: 'BANNED', expires_at: futureExp }],
+    ['admin_active', { username: 'admin_active', role: 'admin', status: 'ACTIVE', expires_at: futureExp }],
+    ['admin_expired', { username: 'admin_expired', role: 'admin', status: 'ACTIVE', expires_at: pastExp }],
+    ['reseller_banned', { username: 'reseller_banned', role: 'reseller', status: 'BANNED', expires_at: futureExp }],
+    ['reseller_expired', { username: 'reseller_expired', role: 'reseller', status: 'ACTIVE', expires_at: pastExp }],
+    ['reseller_ok', { username: 'reseller_ok', role: 'reseller', status: 'ACTIVE', expires_at: futureExp }],
+  ])
+
+  test('Blocks deleted, banned, and expired seller/admin accounts identically to PostgreSQL fn_rymon_creator_block_reason', () => {
+    assert.equal(getCreatorAccountBlockReason('debajoyti', accountsMap, { checkDeleted: true, nowMs: now }), null)
+    assert.equal(getCreatorAccountBlockReason('system', accountsMap, { checkDeleted: true, nowMs: now }), null)
+    assert.equal(getCreatorAccountBlockReason('rymon', accountsMap, { checkDeleted: true, nowMs: now }), null)
+    assert.equal(getCreatorAccountBlockReason('admin_active', accountsMap, { checkDeleted: true, nowMs: now }), null)
+    assert.equal(getCreatorAccountBlockReason('reseller_ok', accountsMap, { checkDeleted: true, nowMs: now }), null)
+
+    // Deleted creator missing from loaded staff directory
+    assert.equal(getCreatorAccountBlockReason('deleted_user', accountsMap, { checkDeleted: true, nowMs: now }), 'deleted')
+    // When full directory isn't loaded (checkDeleted=false), missing key isn't misclassified as deleted
+    assert.equal(getCreatorAccountBlockReason('deleted_user', accountsMap, { checkDeleted: false, nowMs: now }), null)
+
+    // Banned accounts (reseller OR non-root owner) -> banned
+    assert.equal(getCreatorAccountBlockReason('reseller_banned', accountsMap, { checkDeleted: true, nowMs: now }), 'banned')
+    assert.equal(getCreatorAccountBlockReason('ryzen', accountsMap, { checkDeleted: true, nowMs: now }), 'banned')
+
+    // Expired BOTH admin & reseller accounts -> expired when autoPauseOnExpiry is true
+    assert.equal(getCreatorAccountBlockReason('admin_expired', accountsMap, { autoPauseOnExpiry: true, nowMs: now }), 'expired')
+    assert.equal(getCreatorAccountBlockReason('reseller_expired', accountsMap, { autoPauseOnExpiry: true, nowMs: now }), 'expired')
+    assert.equal(getCreatorAccountBlockReason('reseller_expired', accountsMap, { autoPauseOnExpiry: false, nowMs: now }), null)
+  })
+
+  test('isLicenseKeyActivelyPlaying suppresses keys whose creator is deleted, banned, or expired', () => {
+    const baseActiveKey = {
+      status: 'ACTIVE',
+      is_paused: false,
+      device_hwid: 'HWID-XYZ',
+      last_heartbeat: freshHb,
+      expires_at: futureExp,
+    }
+
+    assert.equal(
+      isLicenseKeyActivelyPlaying({ ...baseActiveKey, creator_username: 'reseller_ok' }, now, accountsMap, { checkDeleted: true }),
+      true
+    )
+    assert.equal(
+      isLicenseKeyActivelyPlaying({ ...baseActiveKey, creator_username: 'deleted_seller' }, now, accountsMap, { checkDeleted: true }),
+      false
+    )
+    assert.equal(
+      isLicenseKeyActivelyPlaying({ ...baseActiveKey, creator_username: 'reseller_banned' }, now, accountsMap, { checkDeleted: true }),
+      false
+    )
+    assert.equal(
+      isLicenseKeyActivelyPlaying({ ...baseActiveKey, creator_username: 'admin_expired' }, now, accountsMap, { checkDeleted: true, autoPauseOnExpiry: true }),
+      false
+    )
+    assert.equal(
+      isLicenseKeyActivelyPlaying({ ...baseActiveKey, creator_username: 'reseller_expired' }, now, accountsMap, { checkDeleted: true, autoPauseOnExpiry: true }),
+      false
+    )
   })
 })
 

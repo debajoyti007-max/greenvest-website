@@ -28,6 +28,7 @@ import {
   deleteLicenseWithResult,
   deleteAccountBackend,
   bulkDeleteKeysWithResult,
+  bulkBanKeysWithResult,
   toggleBanStatusBackend,
   extendLicenseBackend,
   selfServiceResetKeyHwidBackend,
@@ -86,6 +87,8 @@ import {
   resolveUserLimits,
   type RegisteredApp,
   KEY_HEARTBEAT_TIMEOUT_MS,
+  getCreatorAccountBlockReason,
+  type CreatorAccountStatusShape,
   getLocalRegisteredApps,
   fetchRegisteredApps,
   subscribeRegistryCrossTabCommits,
@@ -484,11 +487,14 @@ function filterLicenseRows(
   statusFilter: KeyStatusFilterType,
   creatorFilter: string,
   gameFilter: string,
-  onlineKeySet: Set<string>
+  onlineKeySet: Set<string>,
+  accountsByLowerName?: Map<string, CreatorAccountStatusShape> | null,
+  creatorBlockOpts?: { checkDeleted?: boolean; autoPauseOnExpiry?: boolean }
 ): RymonLicense[] {
   const q = query.trim().toLowerCase()
   const creatorFilterLower = creatorFilter.toLowerCase()
   const selectedGameLower = decodeGameFilter(gameFilter).trim().toLowerCase()
+  const nowMs = Date.now()
 
   return keys.filter((k) => {
     if (!k) return false
@@ -496,14 +502,18 @@ function filterLicenseRows(
     const creator = String(k.creator_username || '').toLowerCase()
     const gameName = String(k.game || 'Free Fire MAX').trim().toLowerCase()
     const hwid = String(k.device_hwid || '').toLowerCase()
+    const creatorBlock = accountsByLowerName
+      ? getCreatorAccountBlockReason(k.creator_username, accountsByLowerName, { ...creatorBlockOpts, nowMs })
+      : null
+    const effPaused = isLicenseEffectivelyPaused(k) || Boolean(creatorBlock && k.status !== 'BANNED' && k.status !== 'WAITING')
 
     if (statusFilter === 'PLAYING' && !isLicenseActivelyPlaying(k, onlineKeySet)) {
       return false
     }
-    if (statusFilter === 'PAUSED' && (k.status === 'BANNED' || !isLicenseEffectivelyPaused(k) || isLicenseEffectivelyExpired(k))) return false
-    if (statusFilter === 'ACTIVE' && (k.is_paused || k.status !== 'ACTIVE' || isLicenseEffectivelyExpired(k))) return false
+    if (statusFilter === 'PAUSED' && (k.status === 'BANNED' || !effPaused || isLicenseEffectivelyExpired(k, nowMs))) return false
+    if (statusFilter === 'ACTIVE' && (effPaused || k.status !== 'ACTIVE' || isLicenseEffectivelyExpired(k, nowMs))) return false
     if (statusFilter === 'WAITING' && k.status !== 'WAITING') return false
-    if (statusFilter === 'EXPIRED' && !isLicenseEffectivelyExpired(k)) return false
+    if (statusFilter === 'EXPIRED' && !isLicenseEffectivelyExpired(k, nowMs)) return false
     if (statusFilter === 'BANNED' && k.status !== 'BANNED') return false
     if (creatorFilter !== 'ALL' && creator !== creatorFilterLower) return false
     if (gameFilter !== ALL_GAMES_FILTER && selectedGameLower !== '' && gameName !== selectedGameLower) return false
@@ -759,6 +769,17 @@ export default function RymonConnect() {
   const [showBulkExtendModal, setShowBulkExtendModal] = useState(false)
   const [bulkExtendDays, setBulkExtendDays] = useState<number>(1)
   const [bulkExtendBusy, setBulkExtendBusy] = useState(false)
+  const [bulkExtendCreatorOverride, setBulkExtendCreatorOverride] = useState<string | null>(null)
+  const [bonusCreatorOverride, setBonusCreatorOverride] = useState<string | null>(null)
+  const [userKeyControlTarget, setUserKeyControlTarget] = useState<RymonAccount | null>(null)
+  const [userKeyControlBusy, setUserKeyControlBusy] = useState(false)
+  const [deleteUserModalTarget, setDeleteUserModalTarget] = useState<{
+    username: string
+    role: string
+    uplink: string
+  } | null>(null)
+  const [deleteUserCascadeDownlines, setDeleteUserCascadeDownlines] = useState(false)
+  const [deleteUserBusy, setDeleteUserBusy] = useState(false)
   const bulkDeletingRef = useRef(false)
   const [actionSuccessMsg, setActionSuccessMsg] = useState('')
   const [islandFailed, setIslandFailed] = useState(false)
@@ -1154,6 +1175,31 @@ export default function RymonConnect() {
     const isStreamerRole = currentUser?.role === 'streamer'
     const isStaffManager = currentUser?.role === 'owner' || currentUser?.role === 'admin'
     let lastStaffSyncAt = Date.now()
+    let sessionRevoked = false
+
+    const forceRevokedLogout = (reason: string) => {
+      if (sessionRevoked || isLoggingOutRef.current) return
+      sessionRevoked = true
+      try {
+        localStorage.removeItem('rymon_session_user')
+      } catch {}
+      setIsAuthenticated(false)
+      setCurrentUser(null)
+      setKeysList([])
+      setUsersList([])
+      setAuthError(reason)
+      showToast(reason, 'danger')
+    }
+
+    const isAccountExpiredOrBanned = (acc: { role?: string; status?: string; expires_at?: string | null } | null | undefined) => {
+      if (!acc) return false
+      if (String(acc.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') return true
+      if (acc.role && acc.role !== 'owner' && acc.expires_at) {
+        const expMs = new Date(acc.expires_at).getTime()
+        if (Number.isFinite(expMs) && expMs <= Date.now()) return true
+      }
+      return false
+    }
 
     async function loadLiveData() {
       const bootLicenseSeq = ++licenseSnapshotSeqRef.current
@@ -1257,6 +1303,10 @@ export default function RymonConnect() {
             (u) => (u.username || '').toLowerCase() === currentUser.username.toLowerCase()
           )
           if (freshMe) {
+            if (isAccountExpiredOrBanned(freshMe)) {
+              forceRevokedLogout('🔒 Account suspended or subscription expired. Please contact your Administrator.')
+              return
+            }
             setWalletBalance(freshMe.balance)
             setCurrentUser((prev) => {
               if (!prev || isLoggingOutRef.current) return null
@@ -1282,11 +1332,19 @@ export default function RymonConnect() {
             // Reseller or Streamer account: fetchAllAccounts is intentionally empty for privacy.
             // Sync live account & permissions directly from rpc_rymon_get_account
             try {
-              const { data: myAcc } = await supabase.rpc('rpc_rymon_get_account', {
+              const { data: myAcc, error: myAccErr } = await supabase.rpc('rpc_rymon_get_account', {
                 p_username: currentUser.username,
                 p_session_token: currentUser.session_token || getStoredSessionToken()
               })
+              if (!myAccErr && (myAcc?.auth_error || myAcc?.found === false)) {
+                forceRevokedLogout('🔒 Session expired, account deleted, or subscription ended. Please sign in again.')
+                return
+              }
               if (myAcc && myAcc.found && !isLoggingOutRef.current) {
+                if (isAccountExpiredOrBanned(myAcc)) {
+                  forceRevokedLogout('🔒 Account suspended or subscription expired. Please contact your Administrator.')
+                  return
+                }
                 setWalletBalance(Number(myAcc.balance) || 0)
                 setCurrentUser((prev) => {
                   if (!prev || isLoggingOutRef.current) return null
@@ -1339,7 +1397,29 @@ export default function RymonConnect() {
         setKeysList(lOutcome.rows)
         setIsLiveConnected(true)
       }
-      if (uRes.status === 'fulfilled' && Array.isArray(uRes.value)) setUsersList(uRes.value)
+      if (uRes.status === 'fulfilled' && Array.isArray(uRes.value)) {
+        setUsersList(uRes.value)
+        if (currentUser?.username) {
+          const freshMe = uRes.value.find(
+            (u) => (u.username || '').toLowerCase() === currentUser.username.toLowerCase()
+          )
+          if (freshMe && isAccountExpiredOrBanned(freshMe)) {
+            forceRevokedLogout('🔒 Account suspended or subscription expired. Please contact your Administrator.')
+            return
+          }
+        }
+      } else if (supabase && currentUser?.username) {
+        try {
+          const { data: myAcc, error: myAccErr } = await supabase.rpc('rpc_rymon_get_account', {
+            p_username: currentUser.username,
+            p_session_token: currentUser.session_token || getStoredSessionToken()
+          })
+          if (!myAccErr && (myAcc?.auth_error || myAcc?.found === false || isAccountExpiredOrBanned(myAcc))) {
+            forceRevokedLogout('🔒 Session expired, account deleted, or subscription ended. Please sign in again.')
+            return
+          }
+        } catch {}
+      }
     }
 
     // Periodic 3-minute visibility-gated sweep for staff roles (skip for streamers)
@@ -2526,49 +2606,65 @@ export default function RymonConnect() {
     }
   }
 
-  const handleQuickBulkDelete = async (keyType: 'expired' | 'unused' | 'all') => {
+  const getEffectiveBulkCreatorFilter = (explicitOverride?: unknown): string | undefined => {
+    if (currentUser?.role === 'reseller') return currentUser.username
+    const trimmed = typeof explicitOverride === 'string' ? explicitOverride.trim() : ''
+    if (trimmed && trimmed.toUpperCase() !== 'ALL' && trimmed !== '__ALL__') return trimmed
+    if (activeTab === 'keys' && keyCreatorFilter && keyCreatorFilter !== 'ALL') return keyCreatorFilter
+    return undefined
+  }
+
+  const handleQuickBulkDelete = async (
+    keyType: 'expired' | 'unused' | 'all',
+    targetCreatorOverride?: string | null
+  ) => {
     if (bulkDeletingRef.current) return
     if (keyType === 'all' && !isRootOwner) {
       alert('Power restriction: Only the Root Founder (debajoyti) can wipe ALL active keys.')
       return
     }
+    const scopedCreator = getEffectiveBulkCreatorFilter(targetCreatorOverride)
+    const scopeKeys = scopedCreator
+      ? keysList.filter((k) => (k.creator_username || '').toLowerCase() === scopedCreator.toLowerCase())
+      : keysList
     const targetCount =
       keyType === 'expired'
-        ? stats.expired
+        ? scopeKeys.filter((k) => isLicenseEffectivelyExpired(k)).length
         : keyType === 'unused'
-        ? stats.unused
-        : stats.total
+        ? scopeKeys.filter((k) => k.status === 'WAITING' && Number(k.devices_used || 0) === 0).length
+        : scopeKeys.length
     if (targetCount === 0) {
-      showToast(`No ${keyType.toUpperCase()} keys found to delete.`, 'info')
+      showToast(`No ${keyType.toUpperCase()} keys found${scopedCreator ? ` for @${scopedCreator}` : ''} to delete.`, 'info')
       return
     }
+    const scopeText = scopedCreator ? ` (@${scopedCreator})` : ''
     const label =
       keyType === 'expired'
-        ? `ALL ${targetCount} EXPIRED keys`
+        ? `${targetCount} EXPIRED key(s)${scopeText}`
         : keyType === 'unused'
-        ? `ALL ${targetCount} UNUSED (WAITING) keys`
-        : `ALL ${targetCount} KEYS (INCLUDING ACTIVE)`
+        ? `${targetCount} UNUSED (WAITING) key(s)${scopeText}`
+        : `ALL ${targetCount} KEY(S) (INCLUDING ACTIVE)${scopeText}`
     if (!confirm(`⚠️ Are you sure you want to permanently delete ${label}?`)) {
       return
     }
     bulkDeletingRef.current = true
     try {
       const res = await bulkDeleteKeysWithResult(
-        '__ALL__',
+        scopedCreator || '__ALL__',
         keyType,
         currentUser?.username || 'debajoyti'
       )
       if (!res.success) {
-        const errMsg = res.error || `Failed to purge ${keyType.toUpperCase()} keys.`
+        const errMsg = res.error || `Failed to purge ${keyType.toUpperCase()} keys${scopeText}.`
         showToast(`❌ ${errMsg}`, 'danger')
         alert(errMsg)
         return
       }
       if (res.count === 0) {
-        showToast(`No ${keyType.toUpperCase()} keys needed purging.`, 'info')
+        showToast(`No ${keyType.toUpperCase()} keys needed purging${scopeText}.`, 'info')
       } else {
         showToast(
-          `🧹 Purged ${res.count} ${keyType.toUpperCase()} key${res.count === 1 ? '' : 's'}!`,
+          `🧹 Purged ${res.count} ${keyType.toUpperCase()} key${res.count === 1 ? '' : 's'}${scopeText}!`,
           'success'
         )
       }
@@ -2588,8 +2684,8 @@ export default function RymonConnect() {
       return
     }
     const confirmMsg = currentlyBanned
-      ? `Restore and unban account "${targetUser}"?`
-      : `Revoke access and ban account "${targetUser}"?`
+      ? `Restore and unban account "@${targetUser}"? Any keys paused by account ban will be restored cleanly.`
+      : `Revoke access and BAN account "@${targetUser}"?\n\nThis will immediately log them out AND freeze/block all active keys created by @${targetUser}.`
     if (!window.confirm(confirmMsg)) return
 
     const res = await toggleBanStatusBackend(
@@ -2600,14 +2696,16 @@ export default function RymonConnect() {
     )
     if (res.success) {
       showToast(res.message, 'success')
-      fetchAllAccounts(currentUser).then(setUsersList)
+      fetchAllAccounts(currentUser, true).then(setUsersList)
+      refreshLicensesCommitted(currentUser)
+      fetchAllActivities(currentUser).then(setActivities)
     } else {
       showToast(`❌ ${res.message}`, 'danger')
       alert(res.message)
     }
   }
 
-  const handleDeleteUser = async (targetUser: string, targetRole: string, targetUplink: string) => {
+  const handleDeleteUser = (targetUser: string, targetRole: string, targetUplink: string) => {
     if (!currentUser) return
     const cleanTarget = (targetUser || '').trim()
 
@@ -2641,16 +2739,46 @@ export default function RymonConnect() {
       return
     }
 
-    const confirmMsg = `⚠️ PERMANENT DELETE WARNING:\n\nAre you sure you want to permanently delete user @${cleanTarget} (${String(targetRole || 'user').toUpperCase()})?\n\nThis will remove their account credentials, login access, and wallet. This action CANNOT be undone.`
-    if (!window.confirm(confirmMsg)) return
+    setDeleteUserCascadeDownlines(false)
+    setDeleteUserModalTarget({
+      username: cleanTarget,
+      role: targetRole,
+      uplink: targetUplink
+    })
+  }
 
-    const res = await deleteAccountBackend(cleanTarget, currentUser)
-    if (res.success) {
-      showToast(`🗑️ User @${cleanTarget} permanently deleted.`)
-      fetchAllAccounts(currentUser).then(setUsersList)
-      fetchAllActivities(currentUser).then(setActivities)
-    } else {
-      alert(`Failed to delete user: ${res.error || 'Unknown error'}`)
+  const handleConfirmDeleteUser = async () => {
+    if (!currentUser || !deleteUserModalTarget || deleteUserBusy) return
+    const cleanTarget = deleteUserModalTarget.username
+    setDeleteUserBusy(true)
+    try {
+      const res = await deleteAccountBackend(cleanTarget, currentUser, {
+        cascadeDownlines: deleteUserCascadeDownlines
+      })
+      if (res.success) {
+        const deletedKeys = res.deletedKeysCount ?? 0
+        setDeleteUserModalTarget(null)
+        if (userKeyControlTarget && userKeyControlTarget.username.toLowerCase() === cleanTarget.toLowerCase()) {
+          setUserKeyControlTarget(null)
+        }
+        if (keyCreatorFilter.toLowerCase() === cleanTarget.toLowerCase()) {
+          setKeyCreatorFilter('ALL')
+        }
+        showToast(
+          `🗑️ Deleted @${cleanTarget} & purged ${deletedKeys} license key${deletedKeys === 1 ? '' : 's'}.`,
+          'success'
+        )
+        fetchAllAccounts(currentUser, true).then(setUsersList)
+        refreshLicensesCommitted(currentUser)
+        fetchAllActivities(currentUser).then(setActivities)
+        fetchDatabaseStorageHealth(true).then((report) => {
+          if (report) setDbHealth(report)
+        })
+      } else {
+        alert(`Failed to delete user: ${res.error || 'Unknown error'}`)
+      }
+    } finally {
+      setDeleteUserBusy(false)
     }
   }
 
@@ -3130,8 +3258,20 @@ export default function RymonConnect() {
     }
   }
 
-  const handleBulkPauseAllKeys = async (pauseState: boolean) => {
+  const handleBulkPauseAllKeys = async (pauseState: boolean, targetCreatorOverride?: string | null) => {
     if (isBulkPausing) return
+    const creatorFilter = getEffectiveBulkCreatorFilter(targetCreatorOverride)
+    if (pauseState && creatorFilter) {
+      const targetCount = keysListRef.current.filter(
+        (k) =>
+          (k.creator_username || '').toLowerCase() === creatorFilter.toLowerCase() &&
+          isBulkPauseEligible(k, true, Date.now())
+      ).length
+      if (targetCount === 0) {
+        showToast(`No active keys found for @${creatorFilter} to pause.`, 'info')
+        return
+      }
+    }
     setIsBulkPausing(true)
     const nowMs = Date.now()
     const nowIso = new Date(nowMs).toISOString()
@@ -3154,9 +3294,10 @@ export default function RymonConnect() {
       )
     }
 
-    // 1. Optimistic bulk UI update (matches SQL: PAUSE skips unused WAITING keys; RESUME restores frozen remaining time)
+    // 1. Optimistic bulk UI update (strictly scoped to creatorFilter when filtering a user)
     setKeysList((prev) =>
       prev.map((k) => {
+        if (creatorFilter && (k.creator_username || '').toLowerCase() !== creatorFilter.toLowerCase()) return k
         if (!isBulkPauseEligible(k, pauseState, nowMs)) return k
         if (pauseState) {
           return {
@@ -3182,14 +3323,18 @@ export default function RymonConnect() {
     )
 
     const progressToken = canUseIsland
-      ? startIslandProgress(pauseState ? 'Pausing Active Keys' : 'Resuming Paused Keys', {
-          detail: 'Syncing license database…',
-          tone: pauseState ? 'warning' : 'info',
-        })
+      ? startIslandProgress(
+          pauseState
+            ? `Pausing${creatorFilter ? ` @${creatorFilter}` : ' Active'} Keys`
+            : `Resuming${creatorFilter ? ` @${creatorFilter}` : ' Paused'} Keys`,
+          {
+            detail: 'Syncing license database…',
+            tone: pauseState ? 'warning' : 'info',
+          }
+        )
       : undefined
 
     try {
-      const creatorFilter = currentUser?.role === 'reseller' ? currentUser.username : undefined
       const res = await bulkTogglePauseAllKeysBackend(
         pauseState,
         currentUser?.username || 'debajoyti',
@@ -3216,15 +3361,22 @@ export default function RymonConnect() {
     }
   }
 
-  const handleBulkResetAllHwid = async () => {
+  const handleBulkResetAllHwid = async (targetCreatorOverride?: string | null) => {
+    const creatorFilter = getEffectiveBulkCreatorFilter(targetCreatorOverride)
+    if (
+      !window.confirm(
+        `Reset HWID device bindings for all active keys${creatorFilter ? ` belonging to @${creatorFilter}` : ' across your scope'}?`
+      )
+    ) {
+      return
+    }
     const progressToken = canUseIsland
-      ? startIslandProgress('Resetting HWID Locks', {
-          detail: 'Clearing device bindings across downline licenses…',
+      ? startIslandProgress(`Resetting HWID Locks${creatorFilter ? ` (@${creatorFilter})` : ''}`, {
+          detail: 'Clearing device bindings across licenses…',
           tone: 'info',
         })
       : undefined
     try {
-      const creatorFilter = currentUser?.role === 'reseller' ? currentUser.username : undefined
       const res = await bulkResetAllHwidBackend(currentUser?.username || 'debajoyti', creatorFilter)
       if (res.success) {
         licenseSnapshotSeqRef.current += 1
@@ -3240,16 +3392,61 @@ export default function RymonConnect() {
     }
   }
 
+  const handleBulkBanAllKeys = async (banState: boolean, targetCreatorOverride?: string | null) => {
+    if (!isOwner && !isAdmin) {
+      alert('Permission Denied: Only Owners or Admins can bulk ban or unban keys.')
+      return
+    }
+    const creatorFilter = getEffectiveBulkCreatorFilter(targetCreatorOverride)
+    const scopeLabel = creatorFilter ? `@${creatorFilter}` : isRootOwner ? 'ENTIRE PLATFORM' : 'your downline'
+    if (
+      !window.confirm(
+        banState
+          ? `🚫 Permanently BAN all unbanned license keys under ${scopeLabel}? Buyers will immediately lose access.`
+          : `✅ Unban and restore banned keys under ${scopeLabel}?`
+      )
+    ) {
+      return
+    }
+    setUserKeyControlBusy(true)
+    const progressToken = canUseIsland
+      ? startIslandProgress(`${banState ? 'Banning' : 'Unbanning'} Keys (${scopeLabel})`, {
+          detail: 'Updating license statuses in database…',
+          tone: banState ? 'danger' : 'info',
+        })
+      : undefined
+    try {
+      const res = await bulkBanKeysWithResult(
+        banState,
+        creatorFilter || '__ALL__',
+        currentUser?.username || 'debajoyti'
+      )
+      if (res.success) {
+        licenseSnapshotSeqRef.current += 1
+        showToast(`${banState ? '🚫' : '✅'} ${res.message}`, 'success')
+        refreshLicensesCommitted(currentUser)
+        fetchAllActivities(currentUser).then(setActivities)
+      } else {
+        showToast(`❌ ${res.message}`, 'danger')
+        alert(res.message)
+      }
+    } finally {
+      endIslandProgress(progressToken)
+      setUserKeyControlBusy(false)
+    }
+  }
+
   const handleBulkExtendAllKeys = async (
     days: number,
     skipConfirm: boolean = false,
-    preQuoted?: { targetKeys: string[]; maxCost: number }
+    preQuoted?: { targetKeys: string[]; maxCost: number },
+    targetCreatorOverride?: string | null
   ) => {
     if (days < 1) {
       alert('Please select a valid extension duration (minimum 1 day).')
       return
     }
-    const creatorFilter = currentUser?.role === 'reseller' ? currentUser.username : undefined
+    const creatorFilter = getEffectiveBulkCreatorFilter(targetCreatorOverride ?? bulkExtendCreatorOverride)
     let targetKeys = preQuoted?.targetKeys
     let quotedCost = preQuoted?.maxCost
     if (!targetKeys || quotedCost === undefined) {
@@ -3259,7 +3456,7 @@ export default function RymonConnect() {
         return true
       })
       if (activeTargets.length === 0) {
-        showToast('⚠️ No eligible active/paused keys with plans longer than 3 days within the 365-day cap found to extend.', 'info')
+        showToast(`⚠️ No eligible active/paused keys (>3d)${creatorFilter ? ` for @${creatorFilter}` : ''} found to extend.`, 'info')
         return
       }
       targetKeys = activeTargets.map((k) => k.license_key)
@@ -3288,13 +3485,13 @@ export default function RymonConnect() {
       return
     }
     const costNotice = isOwner ? 'FREE (Owner)' : `₹${quotedCost.toLocaleString('en-IN')} (Bal: ₹${currentBal.toLocaleString('en-IN')})`
-    if (!skipConfirm && !confirm(`Confirm bulk extending ${targetKeys.length} key(s) by +${days} Days?\nWallet Deduction: ${costNotice}`)) {
+    if (!skipConfirm && !confirm(`Confirm bulk extending ${targetKeys.length} key(s)${creatorFilter ? ` (@${creatorFilter})` : ''} by +${days} Days?\nWallet Deduction: ${costNotice}`)) {
       return
     }
     setBulkExtendBusy(true)
     const progressToken = canUseIsland
       ? startIslandProgress(`Extending ${targetKeys.length} Keys`, {
-          detail: `Adding +${days} ${days === 1 ? 'day' : 'days'} across active licenses…`,
+          detail: `Adding +${days} ${days === 1 ? 'day' : 'days'}${creatorFilter ? ` for @${creatorFilter}` : ''}…`,
           tone: 'info',
         })
       : undefined
@@ -3316,6 +3513,7 @@ export default function RymonConnect() {
         localStorage.setItem('rymon_session_user', JSON.stringify(updatedMe))
       }
       setShowBulkExtendModal(false)
+      setBulkExtendCreatorOverride(null)
       showToast(`➕ ${res.message}`)
       licenseSnapshotSeqRef.current += 1
       refreshLicensesCommitted(currentUser)
@@ -3331,15 +3529,16 @@ export default function RymonConnect() {
 
     try {
       if (bonusModalKey === 'ALL') {
-        const creatorFilter = currentUser?.role === 'reseller' ? currentUser.username : undefined
+        const creatorFilter = getEffectiveBulkCreatorFilter(bonusCreatorOverride)
         const eligibleBonusTargets = keysList.filter((k) => {
           if (!isBulkBonusEligible(k)) return false
           if (creatorFilter && (k.creator_username || '').toLowerCase() !== creatorFilter.toLowerCase()) return false
           return true
         })
         if (eligibleBonusTargets.length === 0) {
-          showToast('⚠️ No eligible active/paused keys with plans longer than 3 days found (unused & <=3d plans are excluded).', 'info')
+          showToast(`⚠️ No eligible active/paused keys (>3d)${creatorFilter ? ` for @${creatorFilter}` : ''} found.`, 'info')
           setBonusModalKey(null)
+          setBonusCreatorOverride(null)
           return
         }
         const res = await bulkGrantBonusTimeBackend(
@@ -3353,6 +3552,7 @@ export default function RymonConnect() {
           refreshLicensesCommitted(currentUser)
           fetchAllActivities(currentUser).then(setActivities)
           setBonusModalKey(null)
+          setBonusCreatorOverride(null)
         } else {
           alert(`Bulk Bonus Failed: ${res.message}`)
         }
@@ -3678,6 +3878,27 @@ export default function RymonConnect() {
     }
   }, [isAuthenticated, keysList, heartbeatExpiryTick])
 
+  const accountsByLowerUsername = useMemo(() => {
+    const map = new Map<string, CreatorAccountStatusShape>()
+    for (const u of usersList) {
+      const uname = String(u?.username || '').trim().toLowerCase()
+      if (uname) map.set(uname, u)
+    }
+    if (currentUser?.username) {
+      const meLower = currentUser.username.trim().toLowerCase()
+      if (!map.has(meLower)) map.set(meLower, currentUser)
+    }
+    return map
+  }, [usersList, currentUser])
+
+  const creatorBlockCheckOpts = useMemo(
+    () => ({
+      checkDeleted: Boolean((isOwner || isAdmin) && usersList.length > 0),
+      autoPauseOnExpiry: securityPolicy.auto_pause_keys_on_reseller_expiry !== false
+    }),
+    [isOwner, isAdmin, usersList.length, securityPolicy.auto_pause_keys_on_reseller_expiry]
+  )
+
   // Live Online / Playing Now Set (computed directly from rymon_licenses.last_heartbeat within KEY_HEARTBEAT_TIMEOUT_MS)
   const onlineKeySet = useMemo(() => {
     void localTimeTicker
@@ -3685,12 +3906,12 @@ export default function RymonConnect() {
     const now = Date.now()
     const set = new Set<string>()
     for (const k of keysList) {
-      if (isLicenseKeyActivelyPlaying(k, now)) {
+      if (isLicenseKeyActivelyPlaying(k, now, accountsByLowerUsername, creatorBlockCheckOpts)) {
         set.add(String(k.license_key || '').trim().toUpperCase())
       }
     }
     return set
-  }, [keysList, localTimeTicker, heartbeatExpiryTick])
+  }, [keysList, localTimeTicker, heartbeatExpiryTick, accountsByLowerUsername, creatorBlockCheckOpts])
 
   const debouncedSearchKeyQuery = useDebouncedValue(searchKeyQuery, 180)
   const debouncedSearchUserQuery = useDebouncedValue(searchUserQuery, 180)
@@ -3713,9 +3934,20 @@ export default function RymonConnect() {
         keyStatusFilter,
         keyCreatorFilter,
         keyGameFilter,
-        onlineKeySet
+        onlineKeySet,
+        accountsByLowerUsername,
+        creatorBlockCheckOpts
       ),
-    [keysList, effectiveSearchKeyQuery, keyStatusFilter, keyCreatorFilter, keyGameFilter, onlineKeySet]
+    [
+      keysList,
+      effectiveSearchKeyQuery,
+      keyStatusFilter,
+      keyCreatorFilter,
+      keyGameFilter,
+      onlineKeySet,
+      accountsByLowerUsername,
+      creatorBlockCheckOpts
+    ]
   )
 
   const uniqueKeyCreators = useMemo(() => {
@@ -3744,9 +3976,8 @@ export default function RymonConnect() {
     )
   }, [usersList, effectiveSearchUserQuery])
 
-  // Single-pass Overview Counts
-  const stats = useMemo(() => {
-    void localTimeTicker
+  // Shared license telemetry summarizer used across Overview, filtered Keys toolbar, and Manage Users
+  const summarizeLicenseList = (list: RymonLicense[]) => {
     let total = 0
     let active = 0
     let rawActive = 0
@@ -3758,12 +3989,19 @@ export default function RymonConnect() {
     let playingNow = 0
     let activeOrPaused = 0
     let hwidBound = 0
+    let sellerLocked = 0
+    const nowMs = Date.now()
 
-    for (const k of keysList) {
+    for (const k of list) {
       if (!k) continue
       total++
-      const isPaused = isLicenseEffectivelyPaused(k)
-      const isExpired = isLicenseEffectivelyExpired(k)
+      const creatorBlock = getCreatorAccountBlockReason(k.creator_username, accountsByLowerUsername, {
+        ...creatorBlockCheckOpts,
+        nowMs
+      })
+      const isPaused = isLicenseEffectivelyPaused(k) || Boolean(creatorBlock && k.status !== 'BANNED' && k.status !== 'WAITING')
+      const isExpired = isLicenseEffectivelyExpired(k, nowMs)
+      if (creatorBlock && k.status !== 'BANNED') sellerLocked++
       if (k.status === 'ACTIVE') {
         rawActive++
         if (!isPaused && !isExpired) active++
@@ -3796,8 +4034,56 @@ export default function RymonConnect() {
       notPlaying,
       activeOrPaused,
       hwidBound,
+      sellerLocked
     }
-  }, [keysList, onlineKeySet, localTimeTicker])
+  }
+
+  // Single-pass Overview Counts
+  const stats = useMemo(() => {
+    void localTimeTicker
+    return summarizeLicenseList(keysList)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keysList, onlineKeySet, localTimeTicker, accountsByLowerUsername, creatorBlockCheckOpts])
+
+  // Scoped stats for Keys tab when filtering a specific creator
+  const keyToolbarStats = useMemo(() => {
+    void localTimeTicker
+    if (keyCreatorFilter === 'ALL') return stats
+    const targetLower = keyCreatorFilter.toLowerCase()
+    return summarizeLicenseList(
+      keysList.filter((k) => (k.creator_username || '').toLowerCase() === targetLower)
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keysList, keyCreatorFilter, stats, onlineKeySet, localTimeTicker, accountsByLowerUsername, creatorBlockCheckOpts])
+
+  // Single-pass per-user key summary for Manage Users rows
+  const keyCountsByCreator = useMemo(() => {
+    const map = new Map<string, { total: number; active: number; paused: number; unused: number; banned: number; expired: number; playing: number }>()
+    const nowMs = Date.now()
+    for (const k of keysList) {
+      const uname = String(k?.creator_username || '').trim().toLowerCase()
+      if (!uname) continue
+      let entry = map.get(uname)
+      if (!entry) {
+        entry = { total: 0, active: 0, paused: 0, unused: 0, banned: 0, expired: 0, playing: 0 }
+        map.set(uname, entry)
+      }
+      entry.total++
+      const creatorBlock = getCreatorAccountBlockReason(k.creator_username, accountsByLowerUsername, {
+        ...creatorBlockCheckOpts,
+        nowMs
+      })
+      const isPaused = isLicenseEffectivelyPaused(k) || Boolean(creatorBlock && k.status !== 'BANNED' && k.status !== 'WAITING')
+      const isExp = isLicenseEffectivelyExpired(k, nowMs)
+      if (k.status === 'BANNED') entry.banned++
+      else if (isExp) entry.expired++
+      else if (isPaused) entry.paused++
+      else if (k.status === 'WAITING') entry.unused++
+      else if (k.status === 'ACTIVE') entry.active++
+      if (isLicenseActivelyPlaying(k, onlineKeySet)) entry.playing++
+    }
+    return map
+  }, [keysList, onlineKeySet, accountsByLowerUsername, creatorBlockCheckOpts])
 
   // Cross-App & Custom App Permission Engine (Debajoyti Authorization Engine)
   const openAppPermModal = (user: RymonAccount) => {
@@ -3921,12 +4207,18 @@ export default function RymonConnect() {
         renewConfirmTarget ||
         pwdModalUser ||
         appPermModalUser ||
+        userKeyControlTarget ||
+        deleteUserModalTarget ||
         mobileMenuOpen
     )
     if (!hasOpenOverlay) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || themeDialogOpen) return
-      if (appPermModalUser && !appPermLoading) {
+      if (deleteUserModalTarget && !deleteUserBusy) {
+        setDeleteUserModalTarget(null)
+      } else if (userKeyControlTarget && !userKeyControlBusy) {
+        setUserKeyControlTarget(null)
+      } else if (appPermModalUser && !appPermLoading) {
         setAppPermModalUser(null)
       } else if (pwdModalUser && !pwdLoading) {
         setPwdModalUser(null)
@@ -3934,11 +4226,13 @@ export default function RymonConnect() {
         setRenewConfirmTarget(null)
       } else if (bonusModalKey && !bonusLoading) {
         setBonusModalKey(null)
+        setBonusCreatorOverride(null)
       } else if (editingApp && !editAppLoading) {
         setEditingApp(null)
         setPendingPolicyMirrorRetry(null)
       } else if (showBulkExtendModal && !bulkExtendBusy) {
         setShowBulkExtendModal(false)
+        setBulkExtendCreatorOverride(null)
       } else if (mobileMenuOpen) {
         setMobileMenuOpen(false)
       }
@@ -3959,6 +4253,10 @@ export default function RymonConnect() {
     pwdLoading,
     appPermModalUser,
     appPermLoading,
+    userKeyControlTarget,
+    userKeyControlBusy,
+    deleteUserModalTarget,
+    deleteUserBusy,
     mobileMenuOpen
   ])
 
@@ -5505,7 +5803,7 @@ export default function RymonConnect() {
                       </button>
                       {(isOwner || isAdmin) && (
                       <button
-                        onClick={handleBulkResetAllHwid}
+                        onClick={() => handleBulkResetAllHwid()}
                         style={{ ...styles.quickActionCard, borderColor: 'var(--accent-rim)' }}
                       >
                         <div style={{ ...styles.quickActionIcon, color: 'var(--accent-bright)' }}><IconRefresh /></div>
@@ -6307,15 +6605,47 @@ export default function RymonConnect() {
                 >
                   {/* Row 1: Status Filter Pills with Live Counts */}
                   <div className="sg-filter-scroll-row" style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    {keyCreatorFilter !== 'ALL' && (isOwner || isAdmin) && (
+                      <div style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '5px 10px',
+                        borderRadius: '7px',
+                        background: 'var(--accent-soft)',
+                        border: '1px solid var(--accent-rim)',
+                        color: 'var(--accent-bright)',
+                        fontSize: '11px',
+                        fontWeight: 800
+                      }}>
+                        <span>🎯 Target: @{keyCreatorFilter} ({keyToolbarStats.total})</span>
+                        <button
+                          type="button"
+                          onClick={() => setKeyCreatorFilter('ALL')}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: '#f8fafc',
+                            cursor: 'pointer',
+                            padding: '0 2px',
+                            fontWeight: 900,
+                            fontSize: '12px'
+                          }}
+                          title="Reset creator filter back to ALL"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    )}
                     {(
                       [
-                        { id: 'ALL', label: `All (${stats.total})`, color: '#f8fafc' },
-                        { id: 'PLAYING', label: `Playing (${stats.playingNow})`, color: '#10b981' },
-                        { id: 'ACTIVE', label: `Active (${stats.active})`, color: '#38bdf8' },
-                        { id: 'WAITING', label: `Unused (${stats.unused})`, color: '#f59e0b' },
-                        { id: 'PAUSED', label: `Paused (${stats.paused})`, color: '#f59e0b' },
-                        { id: 'EXPIRED', label: `Expired (${stats.expired})`, color: '#ef4444' },
-                        { id: 'BANNED', label: `Banned (${stats.banned})`, color: '#ef4444' }
+                        { id: 'ALL', label: `All (${keyToolbarStats.total})`, color: '#f8fafc' },
+                        { id: 'PLAYING', label: `Playing (${keyToolbarStats.playingNow})`, color: '#10b981' },
+                        { id: 'ACTIVE', label: `Active (${keyToolbarStats.active})`, color: '#38bdf8' },
+                        { id: 'WAITING', label: `Unused (${keyToolbarStats.unused})`, color: '#f59e0b' },
+                        { id: 'PAUSED', label: `Paused (${keyToolbarStats.paused})`, color: '#f59e0b' },
+                        { id: 'EXPIRED', label: `Expired (${keyToolbarStats.expired})`, color: '#ef4444' },
+                        { id: 'BANNED', label: `Banned (${keyToolbarStats.banned})`, color: '#ef4444' }
                       ] as const
                     ).map((st) => (
                       <button
@@ -6344,7 +6674,7 @@ export default function RymonConnect() {
                     ))}
                   </div>
 
-                  {/* Row 2: Bulk Operations Toolbar */}
+                  {/* Row 2: Bulk Operations Toolbar (Automatically scoped to selected creator filter) */}
                   <div
                     className="sg-filter-scroll-row"
                     style={{
@@ -6359,8 +6689,10 @@ export default function RymonConnect() {
                     <button
                       onClick={() =>
                         handleCopyMultipleKeys(
-                          keysList.filter((k) => k.status === 'WAITING').map((k) => k.license_key),
-                          'UNUSED'
+                          keysList
+                            .filter((k) => k.status === 'WAITING' && (keyCreatorFilter === 'ALL' || (k.creator_username || '').toLowerCase() === keyCreatorFilter.toLowerCase()))
+                            .map((k) => k.license_key),
+                          keyCreatorFilter !== 'ALL' ? `UNUSED (@${keyCreatorFilter})` : 'UNUSED'
                         )
                       }
                       style={{
@@ -6376,15 +6708,17 @@ export default function RymonConnect() {
                         alignItems: 'center',
                         gap: '5px'
                       }}
-                      title="Copy all Unused (Waiting) keys to clipboard for resale"
+                      title="Copy Unused (Waiting) keys in current scope to clipboard"
                     >
-                      <IconCopy size={13} color="#fde047" /> COPY UNUSED ({stats.unused})
+                      <IconCopy size={13} color="#fde047" /> COPY UNUSED ({keyToolbarStats.unused})
                     </button>
                     <button
                       onClick={() =>
                         handleDownloadKeysTxt(
-                          keysList.filter((k) => k.status === 'WAITING').map((k) => k.license_key),
-                          'UNUSED'
+                          keysList
+                            .filter((k) => k.status === 'WAITING' && (keyCreatorFilter === 'ALL' || (k.creator_username || '').toLowerCase() === keyCreatorFilter.toLowerCase()))
+                            .map((k) => k.license_key),
+                          keyCreatorFilter !== 'ALL' ? `UNUSED_${keyCreatorFilter}` : 'UNUSED'
                         )
                       }
                       style={{
@@ -6400,15 +6734,17 @@ export default function RymonConnect() {
                         alignItems: 'center',
                         gap: '5px'
                       }}
-                      title="Download all Unused (Waiting) keys as a .TXT file"
+                      title="Download Unused (Waiting) keys in current scope as .TXT"
                     >
                       <IconDownload size={13} color="var(--accent-bright)" /> DOWNLOAD UNUSED .TXT
                     </button>
                     <button
                       onClick={() =>
                         handleShareKeysWhatsApp(
-                          keysList.filter((k) => k.status === 'WAITING').map((k) => k.license_key),
-                          'UNUSED'
+                          keysList
+                            .filter((k) => k.status === 'WAITING' && (keyCreatorFilter === 'ALL' || (k.creator_username || '').toLowerCase() === keyCreatorFilter.toLowerCase()))
+                            .map((k) => k.license_key),
+                          keyCreatorFilter !== 'ALL' ? `UNUSED (@${keyCreatorFilter})` : 'UNUSED'
                         )
                       }
                       style={{
@@ -6470,7 +6806,7 @@ export default function RymonConnect() {
                         gap: '5px'
                       }}
                     >
-                      {isBulkPausing ? '⏳ PAUSING...' : <><IconPause size={13} color="#ffb700" /> PAUSE ALL</>}
+                      {isBulkPausing ? '⏳ PAUSING...' : <><IconPause size={13} color="#ffb700" /> {keyCreatorFilter !== 'ALL' ? `PAUSE @${keyCreatorFilter}` : 'PAUSE ALL'}</>}
                     </button>
                     <button
                       onClick={() => handleBulkPauseAllKeys(false)}
@@ -6490,11 +6826,12 @@ export default function RymonConnect() {
                         gap: '5px'
                       }}
                     >
-                      {isBulkPausing ? '⏳ RESUMING...' : <><IconPlay size={13} color="#05df72" /> RESUME ALL</>}
+                      {isBulkPausing ? '⏳ RESUMING...' : <><IconPlay size={13} color="#05df72" /> {keyCreatorFilter !== 'ALL' ? `RESUME @${keyCreatorFilter}` : 'RESUME ALL'}</>}
                     </button>
                     <button
                       onClick={() => {
                         setBonusHoursInput(1)
+                        setBonusCreatorOverride(keyCreatorFilter !== 'ALL' ? keyCreatorFilter : null)
                         setBonusModalKey('ALL')
                       }}
                       disabled={isBulkPausing}
@@ -6512,13 +6849,13 @@ export default function RymonConnect() {
                         alignItems: 'center',
                         gap: '5px'
                       }}
-                      title="Grant free bonus hours/days to all matching keys"
+                      title="Grant free bonus hours/days to all matching keys in current scope"
                     >
-                      <IconPlus size={13} color="#eab308" /> GRANT BONUS
+                      <IconPlus size={13} color="#eab308" /> {keyCreatorFilter !== 'ALL' ? `BONUS @${keyCreatorFilter}` : 'GRANT BONUS'}
                     </button>
                     {(isOwner || isAdmin) && (
                     <button
-                      onClick={handleBulkResetAllHwid}
+                      onClick={() => handleBulkResetAllHwid()}
                       style={{
                         padding: '6px 12px',
                         borderRadius: '9px',
@@ -6532,14 +6869,63 @@ export default function RymonConnect() {
                         alignItems: 'center',
                         gap: '5px'
                       }}
-                      title="Unbind all active bound devices across your downline without resetting timers"
+                      title="Unbind active bound devices across current creator scope without resetting timers"
                     >
-                      <IconRefresh size={13} color="var(--accent-bright)" /> RESET ALL HWID
+                      <IconRefresh size={13} color="var(--accent-bright)" /> {keyCreatorFilter !== 'ALL' ? `RESET HWID (@${keyCreatorFilter})` : 'RESET ALL HWID'}
                     </button>
+                    )}
+                    {(isOwner || isAdmin) && keyCreatorFilter !== 'ALL' && (
+                      <>
+                        <button
+                          onClick={() => handleBulkBanAllKeys(true, keyCreatorFilter)}
+                          disabled={userKeyControlBusy}
+                          style={{
+                            padding: '6px 12px',
+                            borderRadius: '8px',
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            cursor: userKeyControlBusy ? 'not-allowed' : 'pointer',
+                            opacity: userKeyControlBusy ? 0.6 : 1,
+                            backgroundColor: 'rgba(244, 63, 94, 0.16)',
+                            border: '1px solid #f43f5e',
+                            color: '#fda4af',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '5px'
+                          }}
+                          title={`Ban all keys created by @${keyCreatorFilter}`}
+                        >
+                          <IconClose size={13} color="#fda4af" /> BAN @{keyCreatorFilter} KEYS
+                        </button>
+                        {keyToolbarStats.banned > 0 && (
+                          <button
+                            onClick={() => handleBulkBanAllKeys(false, keyCreatorFilter)}
+                            disabled={userKeyControlBusy}
+                            style={{
+                              padding: '6px 12px',
+                              borderRadius: '8px',
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              cursor: userKeyControlBusy ? 'not-allowed' : 'pointer',
+                              opacity: userKeyControlBusy ? 0.6 : 1,
+                              backgroundColor: 'rgba(16, 185, 129, 0.16)',
+                              border: '1px solid #10b981',
+                              color: '#6ee7b7',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '5px'
+                            }}
+                            title={`Unban all banned keys created by @${keyCreatorFilter}`}
+                          >
+                            <IconCheck size={13} color="#6ee7b7" /> UNBAN @{keyCreatorFilter} KEYS
+                          </button>
+                        )}
+                      </>
                     )}
                     <button
                       onClick={() => {
                         setBulkExtendDays(1)
+                        setBulkExtendCreatorOverride(keyCreatorFilter !== 'ALL' ? keyCreatorFilter : null)
                         setShowBulkExtendModal(true)
                       }}
                       style={{
@@ -6555,9 +6941,9 @@ export default function RymonConnect() {
                         alignItems: 'center',
                         gap: '5px'
                       }}
-                      title="Bulk extend license duration for all your active keys"
+                      title="Bulk extend license duration for active keys in current scope"
                     >
-                      <IconPlus size={13} color="#c084fc" /> EXTEND ALL KEYS
+                      <IconPlus size={13} color="#c084fc" /> {keyCreatorFilter !== 'ALL' ? `EXTEND @${keyCreatorFilter}` : 'EXTEND ALL KEYS'}
                     </button>
                     <button
                       onClick={() => handleQuickBulkDelete('expired')}
@@ -6574,9 +6960,9 @@ export default function RymonConnect() {
                         alignItems: 'center',
                         gap: '5px'
                       }}
-                      title="Permanently delete all Expired keys"
+                      title="Permanently delete Expired keys in current scope"
                     >
-                      <IconTrash size={13} color="#fca5a5" /> DELETE EXPIRED ({stats.expired})
+                      <IconTrash size={13} color="#fca5a5" /> DELETE EXPIRED ({keyToolbarStats.expired})
                     </button>
                     <button
                       onClick={() => handleQuickBulkDelete('unused')}
@@ -6593,9 +6979,9 @@ export default function RymonConnect() {
                         alignItems: 'center',
                         gap: '5px'
                       }}
-                      title="Permanently delete all Unused (Waiting) keys"
+                      title="Permanently delete Unused (Waiting) keys in current scope"
                     >
-                      <IconTrash size={13} color="#fdba74" /> DELETE UNUSED ({stats.unused})
+                      <IconTrash size={13} color="#fdba74" /> DELETE UNUSED ({keyToolbarStats.unused})
                     </button>
                     {isRootOwner && (
                       <button
@@ -6613,9 +6999,9 @@ export default function RymonConnect() {
                           alignItems: 'center',
                           gap: '5px'
                         }}
-                        title="Owner Only: Wipe all keys in platform"
+                        title={keyCreatorFilter !== 'ALL' ? `Owner Only: Wipe all keys of @${keyCreatorFilter}` : 'Owner Only: Wipe all keys in platform'}
                       >
-                        <IconAlert size={13} color="#ffffff" /> DELETE ALL ({stats.total})
+                        <IconAlert size={13} color="#ffffff" /> {keyCreatorFilter !== 'ALL' ? `DELETE @${keyCreatorFilter} ALL (${keyToolbarStats.total})` : `DELETE ALL (${keyToolbarStats.total})`}
                       </button>
                     )}
                   </div>
@@ -6665,6 +7051,7 @@ export default function RymonConnect() {
                         displayedKeys.map((k) => {
                         const isPlaying = isLicenseActivelyPlaying(k, onlineKeySet)
                         const isExpired = isLicenseEffectivelyExpired(k)
+                        const creatorBlock = getCreatorAccountBlockReason(k.creator_username, accountsByLowerUsername, creatorBlockCheckOpts)
                         return (
                           <div key={`m_${k.license_key}`} className="sg-mobile-key-card sg-spotlight-card">
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', marginBottom: '8px' }}>
@@ -6676,9 +7063,22 @@ export default function RymonConnect() {
                                   #{k.id} • @{k.creator_username} • {k.plan_duration}
                                 </div>
                               </div>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                                 {isPlaying && (
                                   <span className="sg-live-beacon" style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#10b981', marginRight: '2px' }} />
+                                )}
+                                {creatorBlock && k.status !== 'BANNED' && (
+                                  <span style={{
+                                    fontSize: '9.5px',
+                                    fontWeight: 800,
+                                    padding: '2px 6px',
+                                    borderRadius: '6px',
+                                    background: 'rgba(239, 68, 68, 0.16)',
+                                    border: '1px solid rgba(239, 68, 68, 0.45)',
+                                    color: '#fca5a5'
+                                  }}>
+                                    {creatorBlock === 'banned' ? 'SELLER BANNED' : creatorBlock === 'deleted' ? 'SELLER DELETED' : 'SELLER EXPIRED'}
+                                  </span>
                                 )}
                                 <span style={{
                                   ...styles.statusPill,
@@ -6929,6 +7329,25 @@ export default function RymonConnect() {
                                         🟢 PLAYING
                                       </span>
                                     )}
+                                  {(() => {
+                                    const creatorBlock = getCreatorAccountBlockReason(k.creator_username, accountsByLowerUsername, creatorBlockCheckOpts)
+                                    if (!creatorBlock || k.status === 'BANNED') return null
+                                    return (
+                                      <span
+                                        style={{
+                                          fontSize: '10px',
+                                          fontWeight: 800,
+                                          padding: '2px 6px',
+                                          borderRadius: '6px',
+                                          background: 'rgba(239, 68, 68, 0.16)',
+                                          border: '1px solid rgba(239, 68, 68, 0.45)',
+                                          color: '#fca5a5'
+                                        }}
+                                      >
+                                        {creatorBlock === 'banned' ? '🔒 SELLER BANNED' : creatorBlock === 'deleted' ? '🗑️ SELLER DELETED' : '⏳ SELLER EXPIRED'}
+                                      </span>
+                                    )
+                                  })()}
                                 </div>
                                 <div
                                   className="sg-mono-num"
@@ -7166,6 +7585,33 @@ export default function RymonConnect() {
 
                 return (
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    {(() => {
+                      const kc = keyCountsByCreator.get(String(u.username || '').trim().toLowerCase())
+                      const totalKeys = kc?.total || 0
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setUserKeyControlTarget(u)}
+                          style={{
+                            padding: btnPad,
+                            minHeight: compactMobile ? '34px' : undefined,
+                            borderRadius: '8px',
+                            fontSize: btnFont,
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                            background: 'rgba(14, 165, 233, 0.16)',
+                            border: '1px solid rgba(56, 189, 248, 0.45)',
+                            color: '#38bdf8',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px'
+                          }}
+                          title={`Control all keys belonging to @${u.username} (${totalKeys} total)`}
+                        >
+                          <IconKey size={11} color="#38bdf8" /> Keys ({totalKeys})
+                        </button>
+                      )
+                    })()}
                     <button
                       onClick={() => openRenewConfirmModal(u.username, 30)}
                       style={{
@@ -11864,7 +12310,7 @@ else:
 
       {/* ── BULK EXTEND ALL KEYS MODAL ────────────────────────────────────────── */}
       {showBulkExtendModal && (() => {
-        const creatorFilter = currentUser?.role === 'reseller' ? currentUser.username : undefined
+        const creatorFilter = getEffectiveBulkCreatorFilter(bulkExtendCreatorOverride)
         const activeTargets = keysList.filter((k) => {
           if (!canBulkExtendKeyByDays(k, bulkExtendDays)) return false
           if (creatorFilter && (k.creator_username || '').toLowerCase() !== creatorFilter.toLowerCase()) return false
@@ -11888,9 +12334,14 @@ else:
         const currentBal = walletBalance ?? currentUser?.balance ?? 0
         const isInsufficient = !isOwner && currentBal < totalCost
         const remainingBal = Math.max(0, currentBal - totalCost)
+        const closeExtendModal = () => {
+          if (bulkExtendBusy) return
+          setShowBulkExtendModal(false)
+          setBulkExtendCreatorOverride(null)
+        }
 
         return (
-          <div className="sg-modal-overlay" style={styles.modalOverlay} onClick={() => !bulkExtendBusy && setShowBulkExtendModal(false)}>
+          <div className="sg-modal-overlay" style={styles.modalOverlay} onClick={closeExtendModal}>
             <div
               className="sg-modal-card"
               style={{
@@ -11909,16 +12360,16 @@ else:
                   </div>
                   <div>
                     <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: '#f8fafc' }}>
-                      Extend All Active Keys
+                      {creatorFilter ? `Extend @${creatorFilter} Active Keys` : 'Extend All Active Keys'}
                     </h3>
                     <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
-                      Add duration across {activeTargets.length} activated key(s) with plans longer than 3 days (skips unused &amp; &lt;=3d)
+                      Add duration across {activeTargets.length} activated key(s){creatorFilter ? ` owned by @${creatorFilter}` : ''} with plans &gt; 3d (skips unused &amp; &lt;=3d)
                     </div>
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => !bulkExtendBusy && setShowBulkExtendModal(false)}
+                  onClick={closeExtendModal}
                   style={styles.modalCloseBtn}
                   aria-label="Close bulk extend modal"
                 >
@@ -11990,7 +12441,7 @@ else:
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '22px' }}>
                 <button
                   type="button"
-                  onClick={() => setShowBulkExtendModal(false)}
+                  onClick={closeExtendModal}
                   disabled={bulkExtendBusy}
                   style={styles.modalCancelBtn}
                 >
@@ -11999,10 +12450,15 @@ else:
                 <button
                   type="button"
                   onClick={() =>
-                    handleBulkExtendAllKeys(bulkExtendDays, true, {
-                      targetKeys: activeTargets.map((k) => k.license_key),
-                      maxCost: totalCost
-                    })
+                    handleBulkExtendAllKeys(
+                      bulkExtendDays,
+                      true,
+                      {
+                        targetKeys: activeTargets.map((k) => k.license_key),
+                        maxCost: totalCost
+                      },
+                      creatorFilter
+                    )
                   }
                   disabled={bulkExtendBusy || activeTargets.length === 0 || isInsufficient}
                   className="sg-cta-glow"
@@ -12480,7 +12936,7 @@ else:
 
         {/* ── GRANT BONUS TIME MODAL ───────────────────────────────────────── */}
       {bonusModalKey && (() => {
-        const creatorFilter = currentUser?.role === 'reseller' ? currentUser.username : undefined
+        const creatorFilter = bonusModalKey === 'ALL' ? getEffectiveBulkCreatorFilter(bonusCreatorOverride) : undefined
         const bulkBonusTargets =
           bonusModalKey === 'ALL'
             ? keysList.filter((k) => {
@@ -12490,8 +12946,13 @@ else:
               })
             : []
         const isBulkBonusEmpty = bonusModalKey === 'ALL' && bulkBonusTargets.length === 0
+        const closeBonusModal = () => {
+          if (bonusLoading) return
+          setBonusModalKey(null)
+          setBonusCreatorOverride(null)
+        }
         return (
-        <div className="sg-modal-overlay" style={styles.modalOverlay} onClick={() => !bonusLoading && setBonusModalKey(null)}>
+        <div className="sg-modal-overlay" style={styles.modalOverlay} onClick={closeBonusModal}>
           <div
             className="sg-modal-card"
             style={{
@@ -12508,17 +12969,19 @@ else:
                 <span style={{ fontSize: '26px' }}>🎁</span>
                 <div>
                   <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#f8fafc' }}>
-                    {bonusModalKey === 'ALL' ? 'Grant Bonus Time to ALL Keys' : 'Grant Bonus Time'}
+                    {bonusModalKey === 'ALL'
+                      ? (creatorFilter ? `Grant Bonus Time (@${creatorFilter})` : 'Grant Bonus Time to ALL Keys')
+                      : 'Grant Bonus Time'}
                   </h3>
                   <div style={{ fontSize: '11px', color: isBulkBonusEmpty ? '#f87171' : '#eab308', marginTop: '2px', fontWeight: 600 }}>
                     {bonusModalKey === 'ALL'
-                      ? `Targeting ${bulkBonusTargets.length} active/paused key(s) with plans > 3 days (skips unused & <=3d)`
+                      ? `Targeting ${bulkBonusTargets.length} active/paused key(s)${creatorFilter ? ` of @${creatorFilter}` : ''} with plans > 3d (skips unused & <=3d)`
                       : `Target: ${bonusModalKey}`}
                   </div>
                 </div>
               </div>
               <button
-                onClick={() => !bonusLoading && setBonusModalKey(null)}
+                onClick={closeBonusModal}
                 style={{ background: 'transparent', border: '1px solid rgba(148,163,184,0.2)', borderRadius: '6px', color: '#94a3b8', padding: '4px 10px', cursor: 'pointer', fontSize: '14px' }}
               >✕</button>
             </div>
@@ -12600,7 +13063,7 @@ else:
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
               <button
                 type="button"
-                onClick={() => setBonusModalKey(null)}
+                onClick={closeBonusModal}
                 disabled={bonusLoading}
                 style={styles.modalCancelBtn}
               >
@@ -12629,6 +13092,463 @@ else:
             </div>
           </div>
         </div>
+        )
+      })()}
+
+      {/* ── PER-USER BULK KEY CONTROL MODAL ─────────────────────────────────── */}
+      {userKeyControlTarget && (() => {
+        const targetUsername = userKeyControlTarget.username
+        const targetLower = targetUsername.toLowerCase()
+        const targetKeys = keysList.filter((k) => (k.creator_username || '').toLowerCase() === targetLower)
+        const tc = summarizeLicenseList(targetKeys)
+        const targetBlock = getCreatorAccountBlockReason(targetUsername, accountsByLowerUsername, {
+          ...creatorBlockCheckOpts,
+          checkDeleted: false
+        })
+        const isModalBusy = userKeyControlBusy || isBulkPausing
+
+        return (
+          <div
+            className="sg-modal-overlay"
+            style={styles.modalOverlay}
+            onClick={() => !isModalBusy && setUserKeyControlTarget(null)}
+          >
+            <div
+              className="sg-modal-card"
+              style={{
+                ...styles.modalCard,
+                maxWidth: '540px',
+                width: '92%',
+                textAlign: 'left',
+                padding: '24px'
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                  <div style={{ ...styles.avatarCircle, flexShrink: 0 }}>
+                    {(targetUsername || 'U').charAt(0).toUpperCase()}
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: '#f8fafc', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      Control Keys • @{targetUsername}
+                    </h3>
+                    <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
+                      {String(userKeyControlTarget.role || 'reseller').toUpperCase()} • {tc.total} total key(s) under this user
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !isModalBusy && setUserKeyControlTarget(null)}
+                  style={styles.modalCloseBtn}
+                  aria-label="Close user key control modal"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {targetBlock && (
+                <div
+                  style={{
+                    marginBottom: '14px',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    background: 'rgba(239, 68, 68, 0.14)',
+                    border: '1px solid rgba(239, 68, 68, 0.4)',
+                    color: '#fca5a5',
+                    fontSize: '12px',
+                    fontWeight: 600
+                  }}
+                >
+                  {targetBlock === 'banned'
+                    ? '🚫 This user account is currently BANNED — all of their keys are frozen and blocked.'
+                    : '⏳ This user subscription is EXPIRED — all active keys are temporarily paused until renewed.'}
+                </div>
+              )}
+
+              <div className="sg-kv-grid-3col" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', marginBottom: '16px' }}>
+                {[
+                  { label: 'Playing Now', val: tc.playingNow, color: '#10b981' },
+                  { label: 'Active', val: tc.active, color: '#38bdf8' },
+                  { label: 'Unused', val: tc.unused, color: '#eab308' },
+                  { label: 'Paused', val: tc.paused, color: '#ffb700' },
+                  { label: 'Banned', val: tc.banned, color: '#f43f5e' },
+                  { label: 'Expired', val: tc.expired, color: '#ef4444' }
+                ].map((item) => (
+                  <div
+                    key={item.label}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: '9px',
+                      background: 'rgba(255, 255, 255, 0.03)',
+                      border: '1px solid rgba(255, 255, 255, 0.08)'
+                    }}
+                  >
+                    <div style={{ fontSize: '10px', color: '#94a3b8', fontWeight: 700, textTransform: 'uppercase' }}>{item.label}</div>
+                    <div className="sg-mono-num" style={{ fontSize: '16px', fontWeight: 800, color: item.color, marginTop: '2px' }}>{item.val}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="sg-kv-grid-2col" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px', marginBottom: '14px' }}>
+                <button
+                  type="button"
+                  disabled={isModalBusy || tc.total === 0}
+                  onClick={() => handleBulkPauseAllKeys(true, targetUsername)}
+                  style={{
+                    ...styles.chipBtn,
+                    padding: '10px 12px',
+                    justifyContent: 'center',
+                    fontWeight: 800,
+                    color: '#ffb700',
+                    borderColor: 'rgba(255, 183, 0, 0.45)',
+                    background: 'rgba(255, 183, 0, 0.12)',
+                    opacity: isModalBusy || tc.total === 0 ? 0.5 : 1
+                  }}
+                >
+                  ⏸️ Pause All ({tc.active})
+                </button>
+                <button
+                  type="button"
+                  disabled={isModalBusy || tc.total === 0 || Boolean(targetBlock)}
+                  onClick={() => handleBulkPauseAllKeys(false, targetUsername)}
+                  style={{
+                    ...styles.chipBtn,
+                    padding: '10px 12px',
+                    justifyContent: 'center',
+                    fontWeight: 800,
+                    color: '#05df72',
+                    borderColor: 'rgba(5, 223, 114, 0.45)',
+                    background: 'rgba(5, 223, 114, 0.12)',
+                    opacity: isModalBusy || tc.total === 0 || Boolean(targetBlock) ? 0.5 : 1
+                  }}
+                >
+                  ▶️ Resume All ({tc.paused})
+                </button>
+                <button
+                  type="button"
+                  disabled={isModalBusy || tc.hwidBound === 0}
+                  onClick={() => handleBulkResetAllHwid(targetUsername)}
+                  style={{
+                    ...styles.chipBtn,
+                    padding: '10px 12px',
+                    justifyContent: 'center',
+                    fontWeight: 800,
+                    color: 'var(--accent-bright)',
+                    borderColor: 'var(--accent-rim)',
+                    background: 'var(--accent-soft)',
+                    opacity: isModalBusy || tc.hwidBound === 0 ? 0.5 : 1
+                  }}
+                >
+                  🔄 Reset All HWID ({tc.hwidBound})
+                </button>
+                <button
+                  type="button"
+                  disabled={isModalBusy || tc.total === 0}
+                  onClick={() => handleBulkBanAllKeys(true, targetUsername)}
+                  style={{
+                    ...styles.chipBtn,
+                    padding: '10px 12px',
+                    justifyContent: 'center',
+                    fontWeight: 800,
+                    color: '#fda4af',
+                    borderColor: 'rgba(244, 63, 94, 0.45)',
+                    background: 'rgba(244, 63, 94, 0.14)',
+                    opacity: isModalBusy || tc.total === 0 ? 0.5 : 1
+                  }}
+                >
+                  🚫 Ban All Keys ({Math.max(0, tc.total - tc.banned)})
+                </button>
+                {tc.banned > 0 && (
+                  <button
+                    type="button"
+                    disabled={isModalBusy}
+                    onClick={() => handleBulkBanAllKeys(false, targetUsername)}
+                    style={{
+                      ...styles.chipBtn,
+                      padding: '10px 12px',
+                      justifyContent: 'center',
+                      fontWeight: 800,
+                      color: '#6ee7b7',
+                      borderColor: 'rgba(16, 185, 129, 0.45)',
+                      background: 'rgba(16, 185, 129, 0.14)',
+                      opacity: isModalBusy ? 0.5 : 1
+                    }}
+                  >
+                    ✅ Unban All ({tc.banned})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isModalBusy || tc.activeOrPaused === 0}
+                  onClick={() => {
+                    setUserKeyControlTarget(null)
+                    setBulkExtendDays(1)
+                    setBulkExtendCreatorOverride(targetUsername)
+                    setShowBulkExtendModal(true)
+                  }}
+                  style={{
+                    ...styles.chipBtn,
+                    padding: '10px 12px',
+                    justifyContent: 'center',
+                    fontWeight: 800,
+                    color: '#c084fc',
+                    borderColor: 'rgba(192, 132, 252, 0.45)',
+                    background: 'rgba(168, 85, 247, 0.14)',
+                    opacity: isModalBusy || tc.activeOrPaused === 0 ? 0.5 : 1
+                  }}
+                >
+                  ➕ Extend Keys
+                </button>
+                <button
+                  type="button"
+                  disabled={isModalBusy || tc.activeOrPaused === 0}
+                  onClick={() => {
+                    setUserKeyControlTarget(null)
+                    setBonusHoursInput(1)
+                    setBonusCreatorOverride(targetUsername)
+                    setBonusModalKey('ALL')
+                  }}
+                  style={{
+                    ...styles.chipBtn,
+                    padding: '10px 12px',
+                    justifyContent: 'center',
+                    fontWeight: 800,
+                    color: '#eab308',
+                    borderColor: 'rgba(234, 179, 8, 0.45)',
+                    background: 'rgba(234, 179, 8, 0.14)',
+                    opacity: isModalBusy || tc.activeOrPaused === 0 ? 0.5 : 1
+                  }}
+                >
+                  🎁 Grant Bonus Time
+                </button>
+                <button
+                  type="button"
+                  disabled={isModalBusy || tc.expired === 0}
+                  onClick={() => handleQuickBulkDelete('expired', targetUsername)}
+                  style={{
+                    ...styles.chipBtn,
+                    padding: '10px 12px',
+                    justifyContent: 'center',
+                    fontWeight: 800,
+                    color: '#fca5a5',
+                    borderColor: 'rgba(239, 68, 68, 0.45)',
+                    background: 'rgba(239, 68, 68, 0.14)',
+                    opacity: isModalBusy || tc.expired === 0 ? 0.5 : 1
+                  }}
+                >
+                  🧹 Purge Expired ({tc.expired})
+                </button>
+                <button
+                  type="button"
+                  disabled={isModalBusy || tc.unused === 0}
+                  onClick={() => handleQuickBulkDelete('unused', targetUsername)}
+                  style={{
+                    ...styles.chipBtn,
+                    padding: '10px 12px',
+                    justifyContent: 'center',
+                    fontWeight: 800,
+                    color: '#fdba74',
+                    borderColor: 'rgba(249, 115, 22, 0.45)',
+                    background: 'rgba(249, 115, 22, 0.14)',
+                    opacity: isModalBusy || tc.unused === 0 ? 0.5 : 1
+                  }}
+                >
+                  🟡 Purge Unused ({tc.unused})
+                </button>
+                {isRootOwner && tc.total > 0 && (
+                  <button
+                    type="button"
+                    disabled={isModalBusy}
+                    onClick={() => handleQuickBulkDelete('all', targetUsername)}
+                    style={{
+                      ...styles.chipBtn,
+                      padding: '10px 12px',
+                      justifyContent: 'center',
+                      fontWeight: 800,
+                      color: '#ffffff',
+                      borderColor: '#dc2626',
+                      background: 'rgba(220, 38, 38, 0.3)',
+                      gridColumn: '1 / -1'
+                    }}
+                  >
+                    💥 Permanently Delete ALL {tc.total} Key(s) of @{targetUsername}
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKeyCreatorFilter(targetUsername)
+                    setKeyStatusFilter('ALL')
+                    setUserKeyControlTarget(null)
+                    handleSelectTab('keys')
+                  }}
+                  style={{
+                    ...styles.chipBtn,
+                    padding: '9px 14px',
+                    fontWeight: 800,
+                    color: 'var(--accent-bright)',
+                    borderColor: 'var(--accent-rim)'
+                  }}
+                >
+                  🔍 View All in Keys Tab →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => !isModalBusy && setUserKeyControlTarget(null)}
+                  style={styles.modalCancelBtn}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
+      {/* ── PERMANENT DELETE USER & CASCADE KEYS MODAL ──────────────────────── */}
+      {deleteUserModalTarget && (() => {
+        const targetName = deleteUserModalTarget.username
+        const targetLower = targetName.toLowerCase()
+        const directKeysCount = keysList.filter((k) => (k.creator_username || '').toLowerCase() === targetLower).length
+        const downlineSet = new Set<string>()
+        const queue = [targetLower]
+        while (queue.length > 0) {
+          const cur = queue.shift()!
+          for (const u of usersList) {
+            const uName = String(u.username || '').toLowerCase()
+            if (uName && !downlineSet.has(uName) && uName !== 'debajoyti' && String(u.uplink || '').toLowerCase() === cur) {
+              downlineSet.add(uName)
+              queue.push(uName)
+            }
+          }
+        }
+        const downlineKeysCount = downlineSet.size > 0
+          ? keysList.filter((k) => downlineSet.has((k.creator_username || '').toLowerCase())).length
+          : 0
+
+        return (
+          <div
+            className="sg-modal-overlay"
+            style={styles.modalOverlay}
+            onClick={() => !deleteUserBusy && setDeleteUserModalTarget(null)}
+          >
+            <div
+              className="sg-modal-card"
+              style={{
+                ...styles.modalCard,
+                maxWidth: '460px',
+                width: '92%',
+                textAlign: 'left',
+                padding: '24px'
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <span style={{ fontSize: '24px' }}>🗑️</span>
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: '#f8fafc' }}>
+                      Delete @{targetName}?
+                    </h3>
+                    <div style={{ fontSize: '11px', color: '#fca5a5', marginTop: '2px', fontWeight: 700 }}>
+                      {String(deleteUserModalTarget.role || 'user').toUpperCase()} • Permanent Action
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !deleteUserBusy && setDeleteUserModalTarget(null)}
+                  style={styles.modalCloseBtn}
+                  aria-label="Close delete confirmation"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div style={{
+                padding: '12px 14px',
+                borderRadius: '10px',
+                background: 'rgba(239, 68, 68, 0.12)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                color: '#fecaca',
+                fontSize: '12.5px',
+                lineHeight: 1.5,
+                marginBottom: '14px'
+              }}>
+                <div>• Removes account credentials, login sessions, and wallet permanently.</div>
+                <div>• Permanently deletes <strong>{directKeysCount} license key(s)</strong> created by @{targetName} so none remain active.</div>
+              </div>
+
+              {downlineSet.size > 0 && (
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '10px',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    background: 'rgba(255, 255, 255, 0.04)',
+                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    fontSize: '12px',
+                    color: '#cbd5e1',
+                    cursor: 'pointer',
+                    marginBottom: '16px'
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={deleteUserCascadeDownlines}
+                    onChange={(e) => setDeleteUserCascadeDownlines(e.target.checked)}
+                    disabled={deleteUserBusy}
+                    style={{ marginTop: '3px' }}
+                  />
+                  <span>
+                    Also delete <strong>{downlineSet.size} downline reseller(s)</strong> and their <strong>{downlineKeysCount} key(s)</strong>
+                    <span style={{ display: 'block', fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
+                      {deleteUserCascadeDownlines
+                        ? 'Entire sub-team & their keys will be permanently wiped.'
+                        : 'Unchecked: sub-accounts stay active and are reassigned upward safely.'}
+                    </span>
+                  </span>
+                </label>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                <button
+                  type="button"
+                  onClick={() => setDeleteUserModalTarget(null)}
+                  disabled={deleteUserBusy}
+                  style={styles.modalCancelBtn}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDeleteUser}
+                  disabled={deleteUserBusy}
+                  style={{
+                    ...styles.submitBtn,
+                    width: 'auto',
+                    minHeight: '42px',
+                    padding: '10px 18px',
+                    background: 'linear-gradient(135deg, #ef4444 0%, #b91c1c 100%)',
+                    border: '1px solid rgba(252, 165, 165, 0.45)',
+                    color: '#ffffff',
+                    fontWeight: 800,
+                    opacity: deleteUserBusy ? 0.65 : 1,
+                    cursor: deleteUserBusy ? 'not-allowed' : 'pointer'
+                  }}
+                >
+                  {deleteUserBusy ? 'Deleting...' : `Delete Account & ${deleteUserCascadeDownlines ? directKeysCount + downlineKeysCount : directKeysCount} Keys`}
+                </button>
+              </div>
+            </div>
+          </div>
         )
       })()}
 

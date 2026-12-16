@@ -15,11 +15,65 @@ export interface KeyMathLicenseShape {
   status?: string
   is_paused?: boolean
   paused_at?: string | null
+  pause_reason?: string | null
   expires_at?: string | null
   plan_duration?: string
   devices_max?: number
   device_hwid?: string | null
   last_heartbeat?: string | null
+  creator_username?: string | null
+}
+
+export interface CreatorAccountStatusShape {
+  username?: string
+  role?: string
+  status?: string
+  expires_at?: string | null
+}
+
+export type CreatorBlockReason = 'deleted' | 'banned' | 'expired' | null
+
+const SYSTEM_EXEMPT_CREATORS = new Set(['rymon', 'system'])
+
+/**
+ * Mirrors SQL `fn_rymon_creator_block_reason`: determines whether a license's creator
+ * account has been deleted, banned/suspended, or has an expired non-owner subscription.
+ */
+export function getCreatorAccountBlockReason(
+  creatorUsername?: string | null,
+  accountsByLowerName?: Map<string, CreatorAccountStatusShape> | null,
+  options?: {
+    checkDeleted?: boolean
+    autoPauseOnExpiry?: boolean
+    nowMs?: number
+  }
+): CreatorBlockReason {
+  const creator = String(creatorUsername || '').trim().toLowerCase()
+  if (!creator || SYSTEM_EXEMPT_CREATORS.has(creator)) return null
+  if (!accountsByLowerName) return null
+
+  const acc = accountsByLowerName.get(creator)
+  if (!acc) {
+    if (options?.checkDeleted && accountsByLowerName.size > 0 && creator !== 'debajoyti') {
+      return 'deleted'
+    }
+    return null
+  }
+
+  if (creator !== 'debajoyti' && String(acc.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
+    return 'banned'
+  }
+
+  const autoPause = options?.autoPauseOnExpiry !== false
+  const nowMs = options?.nowMs ?? Date.now()
+  if (String(acc.role || '').toLowerCase() !== 'owner' && autoPause && acc.expires_at) {
+    const expMs = new Date(acc.expires_at).getTime()
+    if (Number.isFinite(expMs) && expMs <= nowMs) {
+      return 'expired'
+    }
+  }
+
+  return null
 }
 
 const DAY_MS = 86400000
@@ -63,17 +117,31 @@ export function isLicenseEffectivelyExpired(
 
 /**
  * True when an activated, bound, non-paused, non-expired license sent a heartbeat within
- * KEY_HEARTBEAT_TIMEOUT_MS. Uses rymon_licenses directly (no secondary control table).
+ * KEY_HEARTBEAT_TIMEOUT_MS and its creator account is active and in good standing.
  */
 export function isLicenseKeyActivelyPlaying(
   lic?: KeyMathLicenseShape | null,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  accountsByLowerName?: Map<string, CreatorAccountStatusShape> | null,
+  creatorOptions?: {
+    checkDeleted?: boolean
+    autoPauseOnExpiry?: boolean
+  }
 ): boolean {
   if (!lic) return false
   if (String(lic.status || '').toUpperCase() !== 'ACTIVE') return false
   if (isLicenseEffectivelyPaused(lic) || isLicenseEffectivelyExpired(lic, nowMs)) return false
   if (!String(lic.device_hwid || '').trim()) return false
   if (!lic.last_heartbeat) return false
+  if (
+    accountsByLowerName &&
+    getCreatorAccountBlockReason(lic.creator_username, accountsByLowerName, {
+      ...creatorOptions,
+      nowMs
+    }) !== null
+  ) {
+    return false
+  }
   const hbMs = new Date(lic.last_heartbeat).getTime()
   if (!Number.isFinite(hbMs)) return false
   return nowMs - hbMs <= KEY_HEARTBEAT_TIMEOUT_MS
