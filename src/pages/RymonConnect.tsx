@@ -126,8 +126,14 @@ import {
   startIslandProgress,
   type IslandTone,
 } from '../lib/rymonIslandBus'
+import {
+  buildCompactAiContext,
+  normalizeRole,
+  type AiActionProposal,
+} from '../lib/rymonAiAssistant'
 
 const RymonDynamicIsland = lazy(() => import('../components/RymonDynamicIsland'))
+const RymonAiAssistant = lazy(() => import('../components/RymonAiAssistant'))
 
 class IslandErrorBoundary extends Component<
   { children: ReactNode; onError?: () => void },
@@ -726,6 +732,8 @@ export default function RymonConnect() {
   const [pricingBusy, setPricingBusy] = useState(false)
   const pricingOpSeqRef = useRef(0)
   const [themeDialogOpen, setThemeDialogOpen] = useState(false)
+  const [aiAssistantOpen, setAiAssistantOpen] = useState(false)
+  const [aiAssistantLoaded, setAiAssistantLoaded] = useState(false)
   const [appPricesMaps, setAppPricesMaps] = useState<Record<string, Record<string, number>>>(() =>
     getAllAppPriceMaps()
   )
@@ -4462,6 +4470,331 @@ export default function RymonConnect() {
   }
   showToastRef.current = showToast
 
+  useEffect(() => {
+    if (!isAuthenticated || isStreamer) {
+      setAiAssistantOpen(false)
+      setAiAssistantLoaded(false)
+      return
+    }
+    const handleAiShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setAiAssistantLoaded(true)
+        setAiAssistantOpen((prev) => !prev)
+      }
+    }
+    window.addEventListener('keydown', handleAiShortcut)
+    return () => window.removeEventListener('keydown', handleAiShortcut)
+  }, [isAuthenticated, isStreamer])
+
+  const handleExecuteAiProposal = async (
+    proposal: AiActionProposal
+  ): Promise<{ success: boolean; message: string }> => {
+    if (!currentUser || isStreamer) {
+      return { success: false, message: 'Unauthorized session.' }
+    }
+    if (proposal.deniedReason) {
+      return { success: false, message: proposal.deniedReason }
+    }
+
+    const actor = currentUser.username || 'debajoyti'
+    const p = proposal.params || {}
+
+    const syncWalletBalance = (nextBal: number | undefined) => {
+      if (nextBal === undefined) return
+      setWalletBalance(nextBal)
+      const updatedMe = { ...currentUser, balance: nextBal }
+      setCurrentUser(updatedMe)
+      localStorage.setItem('rymon_session_user', JSON.stringify(updatedMe))
+    }
+
+    switch (proposal.action) {
+      case 'navigate_tab': {
+        const targetTab = String(p.tab || 'overview') as TabType
+        handleSelectTab(targetTab)
+        return { success: true, message: `Opened ${targetTab}` }
+      }
+
+      case 'mint_keys': {
+        const game = String(p.game || genGame || 'Free Fire MAX')
+        const duration = String(p.duration || '1 Day')
+        const quantity = Math.min(50, Math.max(1, Number(p.quantity) || 1))
+        const devicesMax = Math.min(100, Math.max(1, Number(p.devicesMax) || 1))
+        const prefix = p.prefix ? String(p.prefix) : undefined
+        const res = await generateLicenseKeyBackend({
+          creator: currentUser,
+          game,
+          duration,
+          customPrefix: prefix,
+          devicesMax,
+          quantity,
+        })
+        if (!res.success) {
+          const msg = res.error || 'Failed to generate keys.'
+          showToast(`❌ ${msg}`, 'danger')
+          return { success: false, message: msg }
+        }
+        syncWalletBalance(res.remainingBalance)
+        const mintedKeys = res.keys || (res.key ? [res.key] : [])
+        const msg = `Generated ${mintedKeys.length}× ${duration} key(s) for ${game}: ${mintedKeys.slice(0, 3).join(', ')}${mintedKeys.length > 3 ? '...' : ''}`
+        if (mintedKeys.length > 0) {
+          emitIslandKeyMint({
+            keys: mintedKeys,
+            duration,
+            gameName: game,
+            onCopyKeys: () =>
+              mintedKeys.length > 1
+                ? handleCopyMultipleKeys(mintedKeys, 'generated')
+                : handleCopyKey(mintedKeys[0], true),
+          })
+        } else {
+          showToast(msg, 'success')
+        }
+        refreshLicensesCommitted(currentUser)
+        fetchAllActivities(currentUser).then(setActivities)
+        if (!isOwner) fetchAllAccounts(currentUser).then(setUsersList)
+        return { success: true, message: msg }
+      }
+
+      case 'extend_key': {
+        const keyStr = String(p.licenseKey || '').trim().toUpperCase()
+        const days = Math.min(30, Math.max(1, Number(p.days) || 1))
+        const res = await extendLicenseBackend(keyStr, days, actor)
+        if (!res.success) {
+          const msg = res.error || 'Failed to extend key.'
+          showToast(`❌ ${msg}`, 'danger')
+          return { success: false, message: msg }
+        }
+        syncWalletBalance(res.remainingBalance)
+        const msg = `Extended ${keyStr} by +${days} day(s).`
+        showToast(`⏳ ${msg}`, 'success')
+        refreshLicensesCommitted(currentUser)
+        fetchAllActivities(currentUser).then(setActivities)
+        return { success: true, message: msg }
+      }
+
+      case 'extend_bulk': {
+        const days = Math.min(30, Math.max(1, Number(p.days) || 1))
+        const creator = p.creatorUsername ? String(p.creatorUsername) : undefined
+        const res = await bulkExtendAllKeysBackend(days, actor, creator)
+        if (!res.success) {
+          showToast(`❌ ${res.message}`, 'danger')
+          return { success: false, message: res.message }
+        }
+        syncWalletBalance(res.remainingBalance)
+        showToast(`⏳ ${res.message}`, 'success')
+        refreshLicensesCommitted(currentUser)
+        fetchAllActivities(currentUser).then(setActivities)
+        return { success: true, message: res.message }
+      }
+
+      case 'bonus_key': {
+        const keyStr = String(p.licenseKey || '').trim().toUpperCase()
+        const hours = Math.min(2160, Math.max(0.5, Number(p.hours) || 1))
+        const res = await grantBonusTimeToKeyBackend(keyStr, hours, actor)
+        if (!res.success) {
+          showToast(`❌ ${res.message}`, 'danger')
+          return { success: false, message: res.message }
+        }
+        showToast(`🎁 ${res.message}`, 'success')
+        refreshLicensesCommitted(currentUser)
+        fetchAllActivities(currentUser).then(setActivities)
+        return { success: true, message: res.message }
+      }
+
+      case 'bonus_bulk': {
+        const hours = Math.min(2160, Math.max(0.5, Number(p.hours) || 1))
+        const creator = p.creatorUsername ? String(p.creatorUsername) : undefined
+        const res = await bulkGrantBonusTimeBackend(hours, actor, creator)
+        if (!res.success) {
+          showToast(`❌ ${res.message}`, 'danger')
+          return { success: false, message: res.message }
+        }
+        showToast(`🎁 ${res.message}`, 'success')
+        refreshLicensesCommitted(currentUser)
+        fetchAllActivities(currentUser).then(setActivities)
+        return { success: true, message: res.message }
+      }
+
+      case 'pause_toggle_key': {
+        const keyStr = String(p.licenseKey || '').trim().toUpperCase()
+        const desiredPause = p.targetState !== 'resume'
+        const existing = keysList.find((k) => k.license_key === keyStr)
+        if (existing && isLicenseEffectivelyPaused(existing) === desiredPause) {
+          return {
+            success: true,
+            message: `${keyStr} is already ${desiredPause ? 'PAUSED' : 'ACTIVE'}.`,
+          }
+        }
+        const res = await togglePauseLicenseBackend(keyStr, actor)
+        if (!res.success) {
+          showToast(`❌ ${res.message}`, 'danger')
+          return { success: false, message: res.message }
+        }
+        showToast(res.message, 'success')
+        refreshLicensesCommitted(currentUser)
+        fetchAllActivities(currentUser).then(setActivities)
+        return { success: true, message: res.message }
+      }
+
+      case 'pause_toggle_bulk': {
+        const pauseState = p.targetState !== 'resume'
+        const creator = p.creatorUsername ? String(p.creatorUsername) : undefined
+        const res = await bulkTogglePauseAllKeysBackend(pauseState, actor, creator)
+        if (!res.success) {
+          showToast(`❌ ${res.message}`, 'danger')
+          return { success: false, message: res.message }
+        }
+        showToast(res.message, 'success')
+        refreshLicensesCommitted(currentUser)
+        fetchAllActivities(currentUser).then(setActivities)
+        return { success: true, message: res.message }
+      }
+
+      case 'reset_hwid_key': {
+        const keyStr = String(p.licenseKey || '').trim().toUpperCase()
+        const res = await resetHwidBackend(keyStr, actor, currentUser.role)
+        if (!res.success) {
+          showToast(`❌ ${res.message}`, 'danger')
+          return { success: false, message: res.message }
+        }
+        showToast(`🔄 ${res.message}`, 'success')
+        refreshLicensesCommitted(currentUser)
+        fetchAllActivities(currentUser).then(setActivities)
+        return { success: true, message: res.message }
+      }
+
+      case 'reset_hwid_bulk': {
+        const creator = p.creatorUsername ? String(p.creatorUsername) : undefined
+        const res = await bulkResetAllHwidBackend(actor, creator)
+        if (!res.success) {
+          showToast(`❌ ${res.message}`, 'danger')
+          return { success: false, message: res.message }
+        }
+        showToast(`🔄 ${res.message}`, 'success')
+        refreshLicensesCommitted(currentUser)
+        fetchAllActivities(currentUser).then(setActivities)
+        return { success: true, message: res.message }
+      }
+
+      case 'ban_toggle_key': {
+        const keyStr = String(p.licenseKey || '').trim().toUpperCase()
+        const ban = p.ban !== false
+        const res = await toggleBanStatusBackend(keyStr, 'key', ban, actor)
+        if (!res.success) {
+          showToast(`❌ ${res.message}`, 'danger')
+          return { success: false, message: res.message }
+        }
+        showToast(res.message, 'success')
+        refreshLicensesCommitted(currentUser)
+        fetchAllActivities(currentUser).then(setActivities)
+        return { success: true, message: res.message }
+      }
+
+      case 'ban_toggle_user': {
+        const target = String(p.targetUsername || '').trim()
+        const ban = p.ban !== false
+        const res = await toggleBanStatusBackend(target, 'user', ban, actor)
+        if (!res.success) {
+          showToast(`❌ ${res.message}`, 'danger')
+          return { success: false, message: res.message }
+        }
+        showToast(res.message, 'success')
+        fetchAllAccounts(currentUser, true).then(setUsersList)
+        refreshLicensesCommitted(currentUser)
+        return { success: true, message: res.message }
+      }
+
+      case 'purge_keys': {
+        const rawMode = String(p.purgeMode || 'EXPIRED').toLowerCase()
+        const purgeMode: 'expired' | 'unused' | 'all' =
+          rawMode === 'unused' || rawMode === 'all' ? rawMode : 'expired'
+        const creator = p.creatorUsername ? String(p.creatorUsername) : '__ALL__'
+        const res = await bulkDeleteKeysWithResult(creator, purgeMode, actor)
+        if (!res.success) {
+          const msg = res.error || 'Failed to purge keys.'
+          showToast(`❌ ${msg}`, 'danger')
+          return { success: false, message: msg }
+        }
+        const msg = `Purged ${res.count} ${purgeMode.toUpperCase()} key(s).`
+        showToast(`🗑️ ${msg}`, 'success')
+        refreshLicensesCommitted(currentUser)
+        fetchAllActivities(currentUser).then(setActivities)
+        return { success: true, message: msg }
+      }
+
+      case 'topup_balance': {
+        const target = String(p.targetUsername || '').trim()
+        const amount = Math.max(1, Math.round(Number(p.amount) || 0))
+        const mode = p.balanceMode === 'set' ? 'set' : 'add'
+        const res = await topUpUserBalanceBackend(target, amount, mode, actor)
+        if (!res.success) {
+          const msg = res.error || 'Failed to update balance.'
+          showToast(`❌ ${msg}`, 'danger')
+          return { success: false, message: msg }
+        }
+        syncWalletBalance(res.actorRemainingBalance)
+        const msg = `Updated @${target} balance (${mode === 'set' ? `₹${amount}` : `+₹${amount}`}). New balance: ₹${res.newBalance ?? amount}`
+        showToast(`💳 ${msg}`, 'success')
+        fetchAllAccounts(currentUser, true).then(setUsersList)
+        fetchAllActivities(currentUser).then(setActivities)
+        return { success: true, message: msg }
+      }
+
+      case 'update_app_version': {
+        const appName = String(p.appName || 'Free Fire MAX')
+        const version = String(p.version || '').trim()
+        const versionMode = (String(p.versionMode || 'strict') as 'strict' | 'minimum' | 'optional')
+        const minVersion = p.minVersion ? String(p.minVersion).trim() : ''
+        const matched = findRegisteredAppEntry(registeredApps, appName)
+        const opScope = getCurrentSessionScopeId()
+        const { apps: updated, commitVersion, policySyncError, committedPolicy } =
+          await updateRegisteredAppWithResult(
+            matched?.id || appName,
+            {
+              version,
+              min_version: minVersion,
+              version_mode: versionMode,
+              force_update: versionMode !== 'optional',
+            },
+            false,
+            opScope
+          )
+        commitRegisteredAppsFromWrite(updated, commitVersion, opScope)
+        if (committedPolicy) setSecurityPolicy(committedPolicy)
+        if (policySyncError) {
+          showToast(`⚠️ ${policySyncError}`, 'danger')
+          return { success: false, message: policySyncError }
+        }
+        const msg = `${matched?.name || appName} updated to v${version} (${versionMode.toUpperCase()}).`
+        showToast(`🚀 ${msg}`, 'success')
+        fetchAllActivities(currentUser).then(setActivities)
+        return { success: true, message: msg }
+      }
+
+      case 'update_app_status': {
+        const appName = String(p.appName || 'Free Fire MAX')
+        const appStatus = p.appStatus === 'MAINTENANCE' ? 'MAINTENANCE' : 'ACTIVE'
+        const matched = findRegisteredAppEntry(registeredApps, appName)
+        const opScope = getCurrentSessionScopeId()
+        const { apps: updated, commitVersion } = await updateRegisteredAppWithResult(
+          matched?.id || appName,
+          { status: appStatus },
+          false,
+          opScope
+        )
+        commitRegisteredAppsFromWrite(updated, commitVersion, opScope)
+        const msg = `${matched?.name || appName} set to ${appStatus}.`
+        showToast(appStatus === 'MAINTENANCE' ? `🛠️ ${msg}` : `🟢 ${msg}`, 'success')
+        fetchAllActivities(currentUser).then(setActivities)
+        return { success: true, message: msg }
+      }
+
+      default:
+        return { success: true, message: 'No execution needed.' }
+    }
+  }
+
   const [heartbeatExpiryTick, setHeartbeatExpiryTick] = useState(0)
   useEffect(() => {
     if (!isAuthenticated) return
@@ -4544,6 +4877,21 @@ export default function RymonConnect() {
     }
     return set
   }, [keysList, localTimeTicker, heartbeatExpiryTick, accountsByLowerUsername, creatorBlockCheckOpts])
+
+  const aiContext = useMemo(() => {
+    void localTimeTicker
+    void heartbeatExpiryTick
+    return buildCompactAiContext({
+      actorUsername: currentUser?.username || 'staff',
+      actorRole: normalizeRole(currentUser?.role),
+      walletBalance,
+      autoPauseOnExpiry: securityPolicy.auto_pause_keys_on_reseller_expiry !== false,
+      keys: keysList,
+      accounts: usersList,
+      apps: registeredApps,
+      prices: getEffectivePriceMap(currentUser?.username, currentUser?.role, genGame),
+    })
+  }, [currentUser, walletBalance, securityPolicy.auto_pause_keys_on_reseller_expiry, keysList, usersList, registeredApps, genGame, localTimeTicker, heartbeatExpiryTick])
 
   const debouncedSearchKeyQuery = useDebouncedValue(searchKeyQuery, 180)
   const debouncedSearchUserQuery = useDebouncedValue(searchUserQuery, 180)
@@ -5032,6 +5380,23 @@ export default function RymonConnect() {
               {ping === null ? '--ms' : ping > 1200 ? 'CONNECTING' : `${ping}ms`}
             </span>
           </div>
+
+          {!isStreamer && (
+            <button
+              type="button"
+              className="sg-ai-trigger"
+              onClick={() => {
+                setAiAssistantLoaded(true)
+                setAiAssistantOpen(true)
+              }}
+              title="Open RYMON AI Copilot (Ctrl+K)"
+              aria-label="Open RYMON AI Copilot"
+            >
+              <span className="sg-ai-trigger-spark" aria-hidden="true">⚡</span>
+              <span className="sg-ai-trigger-label">AI</span>
+              <span className="sg-ai-trigger-kbd">⌘K</span>
+            </button>
+          )}
 
           <ThemePopupSwitcher onOpenChange={setThemeDialogOpen} />
 
@@ -6051,6 +6416,21 @@ export default function RymonConnect() {
 
               {/* Bottom Drawer Actions */}
               <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid rgba(255, 255, 255, 0.08)' }}>
+                {!isStreamer && (
+                  <button
+                    type="button"
+                    className="sg-ai-drawer-trigger"
+                    onClick={() => {
+                      setMobileMenuOpen(false)
+                      setAiAssistantLoaded(true)
+                      setAiAssistantOpen(true)
+                    }}
+                  >
+                    <span>⚡</span>
+                    <span>RYMON AI Copilot</span>
+                    <span className="sg-ai-drawer-pill">LIVE</span>
+                  </button>
+                )}
                 <ThemePopupSwitcher variant="drawer" onOpenChange={setThemeDialogOpen} />
                 <button
                   type="button"
@@ -15419,6 +15799,19 @@ else:
             </form>
           </div>
         </div>
+      )}
+
+      {isAuthenticated && !isStreamer && (aiAssistantLoaded || aiAssistantOpen) && (
+        <Suspense fallback={null}>
+          <RymonAiAssistant
+            key={currentUser?.username || 'staff'}
+            isOpen={aiAssistantOpen}
+            onClose={() => setAiAssistantOpen(false)}
+            context={aiContext}
+            sessionToken={getStoredSessionToken()}
+            onExecuteProposal={handleExecuteAiProposal}
+          />
+        </Suspense>
       )}
 
       {/* ── MOBILE BOTTOM FLOATING QUICK ACCESS BAR ─────────────────────────── */}

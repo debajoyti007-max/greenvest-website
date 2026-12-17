@@ -813,3 +813,36 @@ input:focus, select:focus, textarea:focus {
     padding: 14px 12px !important;
   }
 }
+
+@media (max-width: 640px) {
+  .sg-ai-trigger-kbd {
+    display: none !important;
+  }
+
+  .sg-ai-trigger {
+    min-height: 32px !important;
+    padding: 4px 9px !important;
+    font-size: 10.5px !important;
+    gap: 4px !important;
+  }
+
+  .sg-ai-overlay {
+    align-items: flex-end !important;
+    padding: 0 !important;
+  }
+
+  .sg-ai-modal {
+    width: 100% !important;
+    max-height: 90dvh !important;
+    border-radius: 18px 18px 0 0 !important;
+    border-bottom: none !important;
+  }
+
+  .sg-ai-composer {
+    padding-bottom: max(12px, env(safe-area-inset-bottom)) !important;
+  }
+
+  .sg-ai-msg-bubble {
+    max-width: 96% !important;
+  }
+}

@@ -30,6 +30,12 @@ import {
   getCreatorAccountBlockReason
 } from '../src/lib/rymonKeyMath.ts'
 import { inferIslandTone } from '../src/lib/rymonIslandBus.ts'
+import {
+  buildCompactAiContext,
+  parseLocalAiIntent,
+  normalizeEdgeAiResponse,
+  enforceRolePolicyOnProposal,
+} from '../src/lib/rymonAiAssistant.ts'
 
 // 1. License Key Formats & Masking
 describe('RYMON License Key Formats & Sanitization', () => {
@@ -1353,6 +1359,160 @@ describe('Strict v1.0.0+ Per-App Version Isolation (Free Fire MAX & Custom Apps)
     const bigLower = computeOlderSemVerSample('9007199254740992.0.0')
     assert.equal(bigLower, '9007199254740991.9.0')
     assert.equal(compareSemVer(bigLower, '9007199254740992.0.0') < 0, true)
+  })
+})
+
+// 13. RYMON Smart AI Assistant Intent & Role Isolation
+describe('RYMON Smart AI Assistant Intent & Role Guard', () => {
+  const now = Date.parse('2026-12-17T12:00:00Z')
+  const sampleInput = {
+    actorUsername: 'debajoyti',
+    actorRole: 'owner',
+    walletBalance: 0,
+    nowMs: now,
+    apps: [
+      { id: 'ff_max', name: 'Free Fire MAX', status: 'ACTIVE', version: '1.0.4', version_mode: 'strict' },
+      { id: 'mod_vip', name: 'Private Mod', status: 'ACTIVE', version: '1.1.0', version_mode: 'optional' },
+    ],
+    accounts: [
+      { username: 'vivek', role: 'reseller', status: 'ACTIVE', balance: 450, expires_at: '2026-12-18T12:00:00Z' },
+      { username: 'rahul', role: 'reseller', status: 'ACTIVE', balance: 900, expires_at: '2026-12-30T12:00:00Z' },
+    ],
+    keys: [
+      {
+        license_key: 'RYM-PLAY-0001',
+        game: 'Free Fire MAX',
+        status: 'ACTIVE',
+        device_hwid: 'HWID-PLAY-1',
+        last_heartbeat: '2026-12-17T11:59:10Z',
+        expires_at: '2026-12-20T12:00:00Z',
+        creator_username: 'vivek',
+        plan_duration: '7 Days',
+        devices_max: 1,
+      },
+      {
+        license_key: 'RYM-WAIT-0002',
+        game: 'Free Fire MAX',
+        status: 'WAITING',
+        expires_at: null,
+        creator_username: 'vivek',
+        plan_duration: '1 Day',
+        devices_max: 1,
+      },
+      {
+        license_key: 'RYM-EXP-0003',
+        game: 'Private Mod',
+        status: 'ACTIVE',
+        expires_at: '2026-12-15T12:00:00Z',
+        creator_username: 'rahul',
+        plan_duration: '1 Day',
+        devices_max: 1,
+      },
+    ],
+  }
+
+  test('buildCompactAiContext accurately summarizes telemetry and expiring resellers', () => {
+    const ctx = buildCompactAiContext(sampleInput)
+    assert.equal(ctx.isRootOwner, true)
+    assert.equal(ctx.stats.totalKeys, 3)
+    assert.equal(ctx.stats.playingNow, 1)
+    assert.equal(ctx.stats.activeKeys, 1)
+    assert.equal(ctx.stats.waitingKeys, 1)
+    assert.equal(ctx.stats.expiredKeys, 1)
+    assert.equal(ctx.expiringUsersSoon.length, 1)
+    assert.equal(ctx.expiringUsersSoon[0].username, 'vivek')
+  })
+
+  test('parseLocalAiIntent answers live analytics and Hinglish balance queries without mutating', () => {
+    const ctx = buildCompactAiContext(sampleInput)
+    const playingRes = parseLocalAiIntent('How many keys are playing right now?', ctx)
+    assert.match(playingRes.reply, /1.*playing/i)
+    assert.equal(playingRes.proposal?.action, 'reply_only')
+    assert.equal(playingRes.proposal?.requiresConfirm, false)
+
+    const resellerCtx = buildCompactAiContext({ ...sampleInput, actorUsername: 'vivek', actorRole: 'reseller', walletBalance: 450 })
+    const balRes = parseLocalAiIntent('kitna balance bacha hai', resellerCtx)
+    assert.match(balRes.reply, /450/)
+    assert.equal(balRes.proposal?.requiresConfirm, false)
+  })
+
+  test('parseLocalAiIntent extracts mint, bulk extend, purge, and version bump intents cleanly', () => {
+    const ctx = buildCompactAiContext(sampleInput)
+
+    const mintRes = parseLocalAiIntent('Mint 5 FF MAX 7 day keys 2 devices prefix VIP', ctx)
+    assert.equal(mintRes.proposal?.action, 'mint_keys')
+    assert.equal(mintRes.proposal?.requiresConfirm, true)
+    assert.equal(mintRes.proposal?.params.game, 'Free Fire MAX')
+    assert.equal(mintRes.proposal?.params.quantity, 5)
+    assert.equal(mintRes.proposal?.params.duration, '7 Days')
+    assert.equal(mintRes.proposal?.params.devicesMax, 2)
+    assert.equal(mintRes.proposal?.params.prefix, 'VIP')
+
+    const extRes = parseLocalAiIntent('Extend @vivek keys by 3 days', ctx)
+    assert.equal(extRes.proposal?.action, 'extend_bulk')
+    assert.equal(extRes.proposal?.params.creatorUsername, 'vivek')
+    assert.equal(extRes.proposal?.params.days, 3)
+
+    const verRes = parseLocalAiIntent('Update Free Fire MAX version to 1.0.5 strict', ctx)
+    assert.equal(verRes.proposal?.action, 'update_app_version')
+    assert.equal(verRes.proposal?.params.appName, 'Free Fire MAX')
+    assert.equal(verRes.proposal?.params.version, '1.0.5')
+    assert.equal(verRes.proposal?.params.versionMode, 'strict')
+    assert.equal(verRes.proposal?.deniedReason, undefined)
+
+    const purgeRes = parseLocalAiIntent('Purge expired keys', ctx)
+    assert.equal(purgeRes.proposal?.action, 'purge_keys')
+    assert.equal(purgeRes.proposal?.params.purgeMode, 'EXPIRED')
+  })
+
+  test('role isolation blocks resellers from owner-only actions in local and edge responses', () => {
+    const resellerCtx = buildCompactAiContext({
+      ...sampleInput,
+      actorUsername: 'vivek',
+      actorRole: 'reseller',
+      walletBalance: 450,
+    })
+
+    const verBlocked = parseLocalAiIntent('Update Free Fire MAX version to 2.0.0 strict', resellerCtx)
+    assert.equal(verBlocked.proposal?.requiresConfirm, false)
+    assert.match(String(verBlocked.proposal?.deniedReason || ''), /Root Owner/i)
+
+    const topupBlocked = parseLocalAiIntent('Add 500 balance to rahul', resellerCtx)
+    assert.equal(topupBlocked.proposal?.requiresConfirm, false)
+    assert.match(String(topupBlocked.proposal?.deniedReason || ''), /Owner or Admin/i)
+
+    const edgeAttempt = normalizeEdgeAiResponse(
+      {
+        reply: 'Attempting full wipe',
+        provider: 'gemini',
+        model: 'gemini-4-hydrogen',
+        proposal: {
+          action: 'purge_keys',
+          title: 'Wipe All',
+          summary: 'Delete all active keys',
+          riskLevel: 'high',
+          params: { purgeMode: 'ALL' },
+        },
+      },
+      resellerCtx
+    )
+    assert.equal(edgeAttempt.proposal?.requiresConfirm, false)
+    assert.match(String(edgeAttempt.proposal?.deniedReason || ''), /Owner or Admin/i)
+
+    const directBlocked = enforceRolePolicyOnProposal(
+      {
+        id: 'test-1',
+        action: 'update_app_status',
+        title: 'Maintenance',
+        summary: 'Maintenance mode',
+        riskLevel: 'high',
+        requiresConfirm: true,
+        params: { appName: 'Free Fire MAX', appStatus: 'MAINTENANCE' },
+      },
+      resellerCtx
+    )
+    assert.ok(directBlocked?.deniedReason)
+    assert.equal(directBlocked?.requiresConfirm, false)
   })
 })
 
