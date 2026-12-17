@@ -963,12 +963,7 @@ export function parseLocalAiIntent(prompt: string, ctx: AiContextSummary): AiAss
   }
 
   return {
-    reply:
-      'I can help you check live playing keys, balances, app versions, or prepare safe actions like:\n' +
-      '• "Mint 5 FF MAX 7 day keys 2 devices"\n' +
-      '• "Extend @vivek keys by 3 days"\n' +
-      '• "Pause all keys" or "Purge expired keys"\n' +
-      '• "Update Free Fire MAX version to 1.0.5 strict"',
+    reply: 'Ask about playing keys, balances, app status, or choose a quick action above.',
     provider: 'local-engine',
     model: 'rymon-intent-v1',
     proposal: null,
@@ -1145,11 +1140,7 @@ export async function requestRymonAiAssistant(params: {
 
   const token = (params.sessionToken || '').trim()
   if (!token) {
-    const fallback = parseLocalAiIntent(cleanPrompt, params.context)
-    return {
-      ...fallback,
-      note: 'Offline session — using local RYMON intent engine.',
-    }
+    return parseLocalAiIntent(cleanPrompt, params.context)
   }
 
   try {
@@ -1182,9 +1173,5 @@ export async function requestRymonAiAssistant(params: {
     // Graceful local recovery below
   }
 
-  const localRes = parseLocalAiIntent(cleanPrompt, params.context)
-  return {
-    ...localRes,
-    note: 'Edge AI unavailable or quota reached — resolved instantaneously by local engine.',
-  }
+  return parseLocalAiIntent(cleanPrompt, params.context)
 }

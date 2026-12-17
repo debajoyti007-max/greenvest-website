@@ -4,7 +4,6 @@ import {
   type AiActionProposal,
   type AiChatHistoryTurn,
   type AiContextSummary,
-  type AiProviderSource,
 } from '../lib/rymonAiAssistant'
 
 interface SpeechRecognitionAlternativeLike {
@@ -36,9 +35,6 @@ interface ChatMessageItem {
   id: string
   role: 'user' | 'assistant'
   text: string
-  provider?: AiProviderSource
-  model?: string
-  note?: string
   proposal?: AiActionProposal | null
   executionState?: 'idle' | 'running' | 'done' | 'failed' | 'cancelled'
   executionNote?: string
@@ -97,12 +93,6 @@ function renderFormattedLine(line: string, lineIdx: number): React.ReactNode {
   )
 }
 
-function getProviderBadgeLabel(provider?: AiProviderSource): string {
-  if (provider === 'gemini') return 'Gemini AI'
-  if (provider === 'cloudflare-ai') return 'Cloudflare AI'
-  return 'Local Engine'
-}
-
 export default function RymonAiAssistant({
   isOpen,
   onClose,
@@ -114,16 +104,12 @@ export default function RymonAiAssistant({
     {
       id: 'welcome',
       role: 'assistant',
-      text:
-        `Hi **@${context.actorUsername}** — ask anything in English or Hinglish.\n` +
-        `I inspect your live RYMON keys, balances, and app policies safely and always ask for confirmation before running changes.`,
-      provider: 'local-engine',
+      text: `Hi **@${context.actorUsername}**, how can I help?`,
     },
   ])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [listening, setListening] = useState(false)
-  const [lastProvider, setLastProvider] = useState<AiProviderSource | null>(null)
 
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const feedEndRef = useRef<HTMLDivElement>(null)
@@ -200,16 +186,12 @@ export default function RymonAiAssistant({
         context,
         history: nextHistory,
       })
-      setLastProvider(res.provider)
       setMessages((prev) => [
         ...prev,
         {
           id: `a_${Date.now()}`,
           role: 'assistant',
           text: res.reply,
-          provider: res.provider,
-          model: res.model,
-          note: res.note,
           proposal: res.proposal,
           executionState: 'idle',
         },
@@ -307,8 +289,7 @@ export default function RymonAiAssistant({
       {
         id: 'welcome',
         role: 'assistant',
-        text: `Cleared. Ready for new commands for **@${context.actorUsername}**.`,
-        provider: 'local-engine',
+        text: 'Ready for a new command.',
       },
     ])
   }
@@ -333,17 +314,11 @@ export default function RymonAiAssistant({
             <div style={{ minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
                 <span id="rymon-ai-title" className="sg-ai-title">
-                  RYMON AI Copilot
+                  RYMON AI
                 </span>
                 <span className="sg-ai-role-badge">
                   {context.isRootOwner ? 'ROOT OWNER' : context.actorRole.toUpperCase()}
                 </span>
-                {lastProvider && (
-                  <span className="sg-ai-provider-pill">{getProviderBadgeLabel(lastProvider)}</span>
-                )}
-              </div>
-              <div className="sg-ai-subtitle">
-                English + Hinglish commands • Zero DB spam • Confirm before any edit
               </div>
             </div>
           </div>
@@ -415,7 +390,6 @@ export default function RymonAiAssistant({
                 <div className="sg-ai-msg-text">
                   {m.text.split('\n').map((line, i) => renderFormattedLine(line, i))}
                 </div>
-                {m.note && <div className="sg-ai-msg-note">{m.note}</div>}
 
                 {/* Action Preview & Confirm Card */}
                 {m.proposal && m.proposal.action !== 'reply_only' && (
@@ -474,13 +448,6 @@ export default function RymonAiAssistant({
                     )}
                   </div>
                 )}
-
-                {m.role === 'assistant' && m.provider && m.id !== 'welcome' && (
-                  <div className="sg-ai-msg-meta">
-                    <span>{getProviderBadgeLabel(m.provider)}</span>
-                    {m.model ? <span>• {m.model}</span> : null}
-                  </div>
-                )}
               </div>
             </div>
           ))}
@@ -491,7 +458,7 @@ export default function RymonAiAssistant({
                 <span className="sg-ai-dot" />
                 <span className="sg-ai-dot" />
                 <span className="sg-ai-dot" />
-                <span>Analyzing request...</span>
+                <span>Thinking...</span>
               </div>
             </div>
           )}
@@ -517,10 +484,10 @@ export default function RymonAiAssistant({
                 void submitPrompt()
               }
             }}
-            placeholder='Try: "Mint 5 FF MAX 7 day keys" or "Extend @vivek keys 3 days"'
+            placeholder="Message..."
             className="sg-ai-input"
             maxLength={900}
-            aria-label="Ask RYMON AI Copilot"
+            aria-label="Message RYMON AI"
           />
           {speechAvailable && (
             <button

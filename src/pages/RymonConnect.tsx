@@ -5389,12 +5389,11 @@ export default function RymonConnect() {
                 setAiAssistantLoaded(true)
                 setAiAssistantOpen(true)
               }}
-              title="Open RYMON AI Copilot (Ctrl+K)"
-              aria-label="Open RYMON AI Copilot"
+              title="Open RYMON AI"
+              aria-label="Open RYMON AI"
             >
               <span className="sg-ai-trigger-spark" aria-hidden="true">⚡</span>
               <span className="sg-ai-trigger-label">AI</span>
-              <span className="sg-ai-trigger-kbd">⌘K</span>
             </button>
           )}
 
@@ -6427,8 +6426,7 @@ export default function RymonConnect() {
                     }}
                   >
                     <span>⚡</span>
-                    <span>RYMON AI Copilot</span>
-                    <span className="sg-ai-drawer-pill">LIVE</span>
+                    <span>RYMON AI</span>
                   </button>
                 )}
                 <ThemePopupSwitcher variant="drawer" onOpenChange={setThemeDialogOpen} />
