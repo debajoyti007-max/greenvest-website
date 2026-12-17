@@ -833,9 +833,20 @@ input:focus, select:focus, textarea:focus {
 
   .sg-ai-modal {
     width: 100% !important;
-    max-height: 90dvh !important;
+    max-height: 94% !important;
     border-radius: 18px 18px 0 0 !important;
     border-bottom: none !important;
+  }
+
+  .sg-ai-feed {
+    min-height: 80px !important;
+  }
+
+  .sg-ai-input {
+    height: 40px !important;
+    min-height: 40px !important;
+    max-height: 88px !important;
+    overflow-y: auto !important;
   }
 
   .sg-ai-composer {

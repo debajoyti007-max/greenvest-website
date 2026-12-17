@@ -18,8 +18,14 @@ if (typeof window !== 'undefined') {
   if ('serviceWorker' in navigator && !window.location.host.includes('localhost')) {
     window.addEventListener('load', () => {
       navigator.serviceWorker
-        .register('/sw.js')
+        .register('/sw.js', { updateViaCache: 'none' })
         .then((reg) => {
+          const checkSwUpdate = () => {
+            if (document.visibilityState === 'visible') {
+              reg.update().catch(() => {})
+            }
+          }
+          document.addEventListener('visibilitychange', checkSwUpdate)
           reg.addEventListener('updatefound', () => {
             const newWorker = reg.installing
             if (!newWorker) return

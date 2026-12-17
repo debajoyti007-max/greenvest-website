@@ -110,6 +110,7 @@ export default function RymonAiAssistant({
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [listening, setListening] = useState(false)
+  const [viewportBox, setViewportBox] = useState<{ top: number; height: number } | null>(null)
 
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const feedEndRef = useRef<HTMLDivElement>(null)
@@ -137,7 +138,22 @@ export default function RymonAiAssistant({
 
   useEffect(() => {
     if (!isOpen) return
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 60)
+    const timer = window.setTimeout(() => {
+      if (window.innerWidth > 640) {
+        inputRef.current?.focus()
+      }
+    }, 60)
+    const syncViewport = () => {
+      const vv = window.visualViewport
+      if (!vv) {
+        setViewportBox(null)
+        return
+      }
+      setViewportBox({ top: Math.max(0, Math.round(vv.offsetTop)), height: Math.round(vv.height) })
+    }
+    syncViewport()
+    window.visualViewport?.addEventListener('resize', syncViewport)
+    window.visualViewport?.addEventListener('scroll', syncViewport)
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
@@ -148,6 +164,9 @@ export default function RymonAiAssistant({
     return () => {
       window.clearTimeout(timer)
       window.removeEventListener('keydown', onKeyDown)
+      window.visualViewport?.removeEventListener('resize', syncViewport)
+      window.visualViewport?.removeEventListener('scroll', syncViewport)
+      setViewportBox(null)
       if (recognitionRef.current) {
         try {
           recognitionRef.current.stop()
@@ -300,6 +319,11 @@ export default function RymonAiAssistant({
       role="dialog"
       aria-modal="true"
       aria-labelledby="rymon-ai-title"
+      style={
+        viewportBox
+          ? { top: `${viewportBox.top}px`, height: `${viewportBox.height}px`, bottom: 'auto' }
+          : undefined
+      }
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
