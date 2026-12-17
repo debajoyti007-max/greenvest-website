@@ -464,6 +464,52 @@ export function compareSemVer(aRaw: string, bRaw: string): number {
   return 0
 }
 
+function decrementDigitStr(raw: string): string {
+  const digits = String(raw || '').replace(/^0+(?=\d)/, '') || '0'
+  if (digits === '0') return '0'
+  const out = digits.split('')
+  for (let i = out.length - 1; i >= 0; i--) {
+    const d = Number(out[i])
+    if (d > 0) {
+      out[i] = String(d - 1)
+      break
+    }
+    out[i] = '9'
+  }
+  return out.join('').replace(/^0+(?=\d)/, '') || '0'
+}
+
+/**
+ * Computes a deterministic comparable SemVer strictly below `enforcedRaw`
+ * for testing update rejections, or returns `null` if no lower comparable version exists.
+ */
+export function computeOlderSemVerSample(enforcedRaw: string): string | null {
+  const [core] = splitSemVerParts(enforcedRaw)
+  if (!/^\d+(?:\.\d+)*$/.test(core)) return null
+  const parts = core.split('.').map((p) => p.replace(/^0+(?=\d)/, '') || '0')
+  for (let i = parts.length - 1; i >= 0; i--) {
+    if (parts[i] !== '0') {
+      const next = [...parts]
+      next[i] = decrementDigitStr(next[i])
+      for (let j = i + 1; j < next.length; j++) {
+        next[j] = '9'
+      }
+      if (i === 0 && next.length >= 2 && next[next.length - 1] === '9') {
+        next[next.length - 1] = '0'
+      }
+      const candidate = next.join('.')
+      if (isComparableSemVer(candidate) && compareSemVer(candidate, enforcedRaw) < 0) {
+        return candidate
+      }
+    }
+  }
+  const zeroCorePre = `${parts.join('.')}-0`
+  if (isComparableSemVer(zeroCorePre) && compareSemVer(zeroCorePre, enforcedRaw) < 0) {
+    return zeroCorePre
+  }
+  return null
+}
+
 /** Derives KeyAuth version_mode ('optional' | 'minimum' | 'strict') from version bounds + force flag. */
 export function deriveVersionModeFromForce(
   version: string,

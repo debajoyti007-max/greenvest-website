@@ -70,6 +70,7 @@ import {
   type SovereignSecurityPolicy,
   type PolicyVersionBaseline,
   getSovereignSecurityPolicy,
+  getSecurityPolicyCommitVersion,
   saveSovereignSecurityPolicy,
   syncSecurityPolicyFromSupabase,
   resetUserPasswordBackend,
@@ -77,6 +78,7 @@ import {
   type RymonPermissionsMathShape,
   isComparableSemVer,
   compareSemVer,
+  computeOlderSemVerSample,
   resolveEffectiveAppVersionPolicy,
   isCanonicalFreeFireApp,
   isCanonicalFreeFireAppRow,
@@ -94,9 +96,11 @@ import {
   subscribeRegistryCrossTabCommits,
   getRegisteredAppsCommitVersion,
   addRegisteredAppWithResult,
+  type ExpectedAppVersionSnapshot,
   updateRegisteredAppWithResult,
   retryFfMaxPolicyMirror,
   deleteRegisteredAppWithResult,
+  preflightLegacyRpcVersionGate,
   getAppSecret,
   saveStoredAccounts,
   getStoredSessionToken,
@@ -445,6 +449,30 @@ const decodeGameFilter = (filterVal: string): string => {
     ? filterVal.slice(GAME_FILTER_PREFIX.length)
     : filterVal
 }
+
+function pickConflictDraftField<T>(
+  curDraft: T,
+  draftAtStart: T,
+  preSaveBase: T,
+  refreshedServer: T
+): T {
+  const norm = (v: T): T => (typeof v === 'string' ? (v.trim() as unknown as T) : v)
+  if (curDraft !== draftAtStart) return curDraft
+  if (norm(draftAtStart) !== norm(preSaveBase)) return curDraft
+  return refreshedServer
+}
+
+function isValidHttpDownloadUrl(raw: string): boolean {
+  const clean = raw.trim()
+  if (!clean) return true
+  if (!/^https?:\/\//i.test(clean)) return false
+  try {
+    const parsed = new URL(clean)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
 function mergePolicyPreservingUnsavedDrafts(
   prevDraft: SovereignSecurityPolicy,
   serverPolicy: SovereignSecurityPolicy,
@@ -746,6 +774,8 @@ export default function RymonConnect() {
   const [newAppPlatform, setNewAppPlatform] = useState('Android Mobile')
   const [newAppDesc, setNewAppDesc] = useState('')
   const [newAppIcon, setNewAppIcon] = useState('🎮')
+  const [newAppVersion, setNewAppVersion] = useState('1.0.0')
+  const [newAppVersionMode, setNewAppVersionMode] = useState<'strict' | 'optional'>('strict')
   const [appActionError, setAppActionError] = useState('')
   const [appActionSuccess, setAppActionSuccess] = useState('')
   const [selectedSnippetAppId, setSelectedSnippetAppId] = useState<string | null>(null)
@@ -788,6 +818,9 @@ export default function RymonConnect() {
 
   // Advanced System Toggles & Sovereign Security Policy
   const [securityPolicy, setSecurityPolicy] = useState<SovereignSecurityPolicy>(() => getSovereignSecurityPolicy())
+  const [committedSecurityPolicy, setCommittedSecurityPolicy] = useState<SovereignSecurityPolicy>(() =>
+    getSovereignSecurityPolicy()
+  )
 
   // Resolved Per-User App Permissions & Capability Caps
   const permittedGenApps = useMemo(
@@ -855,14 +888,16 @@ export default function RymonConnect() {
   // Sovereign Connect URL & APK Test Sandbox State
   const [testConnectKey, setTestConnectKey] = useState('')
   const [testConnectHwid, setTestConnectHwid] = useState('DEVICE-SIM-ANDROID-9981')
-  const [testConnectVersion, setTestConnectVersion] = useState('')
+  const [testConnectVersion, setTestConnectVersion] = useState('1.0.0')
+  const testConnectIsAutoRef = useRef(true)
+  const testConnectAutoDefaultRef = useRef('1.0.0')
   const [testConnectLoading, setTestConnectLoading] = useState(false)
   const [testConnectResult, setTestConnectResult] = useState<string>('')
   const [codeSnippetTab, setCodeSnippetTab] = useState<'cpp' | 'csharp' | 'java' | 'python' | 'curl'>('cpp')
   const [editingApp, setEditingApp] = useState<RegisteredApp | null>(null)
   const [editAppVersion, setEditAppVersion] = useState('')
   const [editAppMinVersion, setEditAppMinVersion] = useState('')
-  const [editAppVersionMode, setEditAppVersionMode] = useState<KeyAuthVersionMode | 'inherit'>('optional')
+  const [editAppVersionMode, setEditAppVersionMode] = useState<KeyAuthVersionMode | 'inherit'>('strict')
   const [editAppDownloadUrl, setEditAppDownloadUrl] = useState('')
   const [editAppAnnouncement, setEditAppAnnouncement] = useState('')
   const [editAppStatus, setEditAppStatus] = useState<'ACTIVE' | 'INACTIVE' | 'MAINTENANCE'>('ACTIVE')
@@ -875,7 +910,65 @@ export default function RymonConnect() {
     error: string
     failedGlobalBaseline?: PolicyVersionBaseline
   } | null>(null)
-  const committedSecurityPolicyRef = useRef<SovereignSecurityPolicy>(getSovereignSecurityPolicy())
+  const committedSecurityPolicyRef = useRef<SovereignSecurityPolicy>(committedSecurityPolicy)
+  committedSecurityPolicyRef.current = committedSecurityPolicy
+  const policySnapshotAppliedSeqRef = useRef(0)
+  const lastCommittedPolicyVersionRef = useRef(getSecurityPolicyCommitVersion())
+  const applyCommittedSecurityPolicy = (
+    nextCommitted: SovereignSecurityPolicy,
+    explicitDraftPatch?: Partial<SovereignSecurityPolicy>
+  ) => {
+    const prevCommitted = committedSecurityPolicyRef.current
+    committedSecurityPolicyRef.current = nextCommitted
+    setCommittedSecurityPolicy(nextCommitted)
+    setSecurityPolicy((prevDraft) =>
+      mergePolicyPreservingUnsavedDrafts(prevDraft, nextCommitted, prevCommitted, explicitDraftPatch)
+    )
+  }
+  const commitSecurityPolicyFromWrite = (
+    nextCommitted: SovereignSecurityPolicy,
+    explicitDraftPatch?: Partial<SovereignSecurityPolicy>
+  ) => {
+    lastCommittedPolicyVersionRef.current = Math.max(
+      lastCommittedPolicyVersionRef.current,
+      getSecurityPolicyCommitVersion()
+    )
+    policySnapshotAppliedSeqRef.current += 1
+    applyCommittedSecurityPolicy(nextCommitted, explicitDraftPatch)
+  }
+  const commitSecurityPolicyFromRead = (
+    nextCommitted: SovereignSecurityPolicy,
+    commitVerAtStart: number,
+    snapshotBaselineAtStart: number,
+    opScope?: string
+  ): boolean => {
+    if (opScope && !isRegistrySessionActive(opScope)) return false
+    if (policySnapshotAppliedSeqRef.current !== snapshotBaselineAtStart) return false
+    if (getSecurityPolicyCommitVersion() !== commitVerAtStart) return false
+    if (lastCommittedPolicyVersionRef.current > commitVerAtStart) return false
+    lastCommittedPolicyVersionRef.current = Math.max(lastCommittedPolicyVersionRef.current, commitVerAtStart)
+    policySnapshotAppliedSeqRef.current += 1
+    applyCommittedSecurityPolicy(nextCommitted)
+    return true
+  }
+  const clearObsoletePendingRetry = (
+    ffRow: RegisteredApp | undefined,
+    effectivePolicy: SovereignSecurityPolicy
+  ) => {
+    if (!ffRow) {
+      setPendingPolicyMirrorRetry(null)
+      return
+    }
+    const liveEff = resolveEffectiveAppVersionPolicy(ffRow, effectivePolicy)
+    setPendingPolicyMirrorRetry((prev) =>
+      prev &&
+      (prev.version !== liveEff.version ||
+        prev.min_version !== liveEff.minVersion ||
+        prev.version_mode !== liveEff.versionMode)
+        ? null
+        : prev
+    )
+  }
   const [unfinishedGlobalMirrorPending, setUnfinishedGlobalMirrorPending] = useState(false)
   const editInitialStatusRef = useRef<'ACTIVE' | 'INACTIVE' | 'MAINTENANCE'>('ACTIVE')
   const editInitialDownloadUrlRef = useRef('')
@@ -906,8 +999,46 @@ export default function RymonConnect() {
     setEditAppAnnouncement(ann)
     setEditAppStatus(st)
   }
-  const [connectSelectedApp, setConnectSelectedApp] = useState<string>(() => localStorage.getItem('rymon_connect_selected_app') || 'Free Fire MAX')
+  const [connectSelectedApp, setConnectSelectedApp] = useState<string>(() => {
+    const saved = localStorage.getItem('rymon_connect_selected_app') || 'Free Fire MAX'
+    return saved === 'Custom' || saved === '__CUSTOM__' ? 'Free Fire MAX' : saved
+  })
+  const [isRegisteringConnectApp, setIsRegisteringConnectApp] = useState(false)
+  const isRegisteringConnectAppRef = useRef(isRegisteringConnectApp)
+  isRegisteringConnectAppRef.current = isRegisteringConnectApp
+  const connectRegFormRevRef = useRef(0)
+  const [connectConflictPending, setConnectConflictPending] = useState(false)
+  const [hasHydratedRegistry, setHasHydratedRegistry] = useState(() => !supabase)
   const [connectCustomAppName, setConnectCustomAppName] = useState('Tool X')
+  const [connectCustomAppVersion, setConnectCustomAppVersion] = useState('1.0.0')
+  const [connectCustomAppMode, setConnectCustomAppMode] = useState<'strict' | 'optional'>('strict')
+  const [connectDraftVersion, setConnectDraftVersion] = useState('1.0.0')
+  const [connectDraftMinVersion, setConnectDraftMinVersion] = useState('1.0.0')
+  const [connectDraftMode, setConnectDraftMode] = useState<KeyAuthVersionMode>('strict')
+  const [connectDraftDownloadUrl, setConnectDraftDownloadUrl] = useState('')
+  const [connectVersionSaving, setConnectVersionSaving] = useState(false)
+  const connectVersionOpRef = useRef(false)
+  const connectDraftRef = useRef({
+    version: connectDraftVersion,
+    minVersion: connectDraftMinVersion,
+    mode: connectDraftMode,
+    downloadUrl: connectDraftDownloadUrl
+  })
+  connectDraftRef.current = {
+    version: connectDraftVersion,
+    minVersion: connectDraftMinVersion,
+    mode: connectDraftMode,
+    downloadUrl: connectDraftDownloadUrl
+  }
+  const connectBaselineRef = useRef<{
+    app: string
+    version: string
+    minVersion: string
+    versionMode: KeyAuthVersionMode
+    snapshotMode: KeyAuthVersionMode | 'inherit'
+    downloadUrl: string
+  } | null>(null)
+  const showToastRef = useRef<(msg: string, tone?: IslandTone) => void>(() => {})
   const [flippedAppIds, setFlippedAppIds] = useState<Record<string, boolean>>({})
   const [revealedCurlCardKeys, setRevealedCurlCardKeys] = useState<Record<string, boolean>>({})
   const [revealedDownloadCardKeys, setRevealedDownloadCardKeys] = useState<Record<string, boolean>>({})
@@ -964,6 +1095,76 @@ export default function RymonConnect() {
   const appFlipBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const appBackBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const sdkSectionHeadingRef = useRef<HTMLHeadingElement | null>(null)
+
+  useEffect(() => {
+    if (isRegisteringConnectApp) return
+    const matched = findRegisteredAppEntry(registeredApps, connectSelectedApp)
+    const targetAppName = String(matched?.name || connectSelectedApp || 'Free Fire MAX').trim()
+    const eff = resolveEffectiveAppVersionPolicy(matched, committedSecurityPolicy)
+    const dlUrl = String(matched?.download_url || '').trim()
+    const hasExplicit = Boolean(matched?.version_mode) || typeof matched?.force_update === 'boolean'
+    const nextSnapMode: KeyAuthVersionMode | 'inherit' =
+      matched && isCanonicalFreeFireAppRow(matched) && !hasExplicit ? 'inherit' : eff.versionMode
+    const prevBase = connectBaselineRef.current
+    const draft = connectDraftRef.current
+
+    if (!prevBase || prevBase.app.toLowerCase() !== targetAppName.toLowerCase()) {
+      connectBaselineRef.current = {
+        app: targetAppName,
+        version: eff.version,
+        minVersion: eff.minVersion,
+        versionMode: eff.versionMode,
+        snapshotMode: nextSnapMode,
+        downloadUrl: dlUrl
+      }
+      setConnectDraftVersion(eff.version)
+      setConnectDraftMinVersion(eff.minVersion)
+      setConnectDraftMode(eff.versionMode)
+      setConnectDraftDownloadUrl(dlUrl)
+      testConnectAutoDefaultRef.current = eff.version
+      testConnectIsAutoRef.current = true
+      setTestConnectVersion(eff.version)
+      return
+    }
+
+    const dirtyVer = draft.version.trim() !== prevBase.version
+    const dirtyMin = draft.mode === 'minimum' && draft.minVersion.trim() !== prevBase.minVersion
+    const dirtyMode = draft.mode !== prevBase.versionMode
+    const dirtyDl = draft.downloadUrl.trim() !== prevBase.downloadUrl
+    const hasDirtyVersion = dirtyVer || dirtyMin || dirtyMode
+
+    if (testConnectIsAutoRef.current) {
+      setTestConnectVersion(eff.version)
+    }
+    testConnectAutoDefaultRef.current = eff.version
+
+    if (!hasDirtyVersion) {
+      setConnectDraftVersion(eff.version)
+      setConnectDraftMinVersion(eff.minVersion)
+      setConnectDraftMode(eff.versionMode)
+    }
+    if (!dirtyDl) setConnectDraftDownloadUrl(dlUrl)
+
+    const versionRemoteChanged =
+      eff.version !== prevBase.version ||
+      eff.minVersion !== prevBase.minVersion ||
+      eff.versionMode !== prevBase.versionMode ||
+      nextSnapMode !== prevBase.snapshotMode
+    const urlRemoteChanged = dlUrl !== prevBase.downloadUrl
+
+    connectBaselineRef.current = {
+      app: targetAppName,
+      version: hasDirtyVersion ? prevBase.version : eff.version,
+      minVersion: hasDirtyVersion ? prevBase.minVersion : eff.minVersion,
+      versionMode: hasDirtyVersion ? prevBase.versionMode : eff.versionMode,
+      snapshotMode: hasDirtyVersion ? prevBase.snapshotMode : nextSnapMode,
+      downloadUrl: dirtyDl ? prevBase.downloadUrl : dlUrl
+    }
+
+    if ((hasDirtyVersion && versionRemoteChanged) || (dirtyDl && urlRemoteChanged)) {
+      showToastRef.current(`⚠️ Remote settings updated for ${targetAppName}; preserved your unsaved draft.`)
+    }
+  }, [connectSelectedApp, isRegisteringConnectApp, registeredApps, committedSecurityPolicy])
 
   // Rate Limiting Live Cooldown Monitors
   useEffect(() => {
@@ -1051,9 +1252,12 @@ export default function RymonConnect() {
         })
     }
 
+    const mountPolicyVer = getSecurityPolicyCommitVersion()
+    const mountPolicySeq = policySnapshotAppliedSeqRef.current
+    const mountScope = getCurrentSessionScopeId()
     syncSecurityPolicyFromSupabase()
       .then((synced) => {
-        setSecurityPolicy(synced)
+        commitSecurityPolicyFromRead(synced, mountPolicyVer, mountPolicySeq, mountScope)
       })
       .catch(() => {})
 
@@ -1207,11 +1411,13 @@ export default function RymonConnect() {
       const bootReqId = ++bootRegistryReqRef.current
       const bootCommitVersionAtStart = getRegisteredAppsCommitVersion()
       const bootSnapshotBaseline = registrySnapshotAppliedSeqRef.current
+      const bootPolicyCommitVersionAtStart = getSecurityPolicyCommitVersion()
+      const bootPolicySnapshotBaseline = policySnapshotAppliedSeqRef.current
       const bootScope = getCurrentSessionScopeId()
 
       const [
         ,
-        ,
+        secPolicyRes,
         lcsRes,
         usrsRes,
         actsRes,
@@ -1231,11 +1437,13 @@ export default function RymonConnect() {
         setGlobalPrices(getGlobalPriceMap())
         setAppPricesMaps(getAllAppPriceMaps())
         setAllCustomUserMaps(getAllUserCustomPriceMaps())
-        const fetchedPolicy = getSovereignSecurityPolicy()
-        const prevCommittedPolicy = committedSecurityPolicyRef.current
-        committedSecurityPolicyRef.current = fetchedPolicy
-        setSecurityPolicy((prevDraft) =>
-          mergePolicyPreservingUnsavedDrafts(prevDraft, fetchedPolicy, prevCommittedPolicy)
+        const fetchedPolicy =
+          secPolicyRes.status === 'fulfilled' ? secPolicyRes.value : getSovereignSecurityPolicy()
+        commitSecurityPolicyFromRead(
+          fetchedPolicy,
+          bootPolicyCommitVersionAtStart,
+          bootPolicySnapshotBaseline,
+          bootScope
         )
 
         const lcsOutcome = lcsRes.status === 'fulfilled' ? lcsRes.value : { rows: [], remoteOk: false }
@@ -1284,6 +1492,7 @@ export default function RymonConnect() {
             bootSnapshotBaseline,
             bootScope
           )
+          setHasHydratedRegistry(true)
         }
 
         // Auto-select a target license key for Staff so License Portal works immediately
@@ -1484,14 +1693,18 @@ export default function RymonConnect() {
           .catch(() => {})
       },
       () => {
+        policySnapshotAppliedSeqRef.current += 1
         const revAtStart = ++crossTabPolicyRevRef.current
+        const policyCommitAtStart = getSecurityPolicyCommitVersion()
+        const policyBaselineAtStart = policySnapshotAppliedSeqRef.current
         syncSecurityPolicyFromSupabase(true)
           .then((syncedPolicy) => {
-            if (!isRegistrySessionActive(opScope) || crossTabPolicyRevRef.current !== revAtStart) return
-            const prevCommitted = committedSecurityPolicyRef.current
-            committedSecurityPolicyRef.current = syncedPolicy
-            setSecurityPolicy((prevDraft) =>
-              mergePolicyPreservingUnsavedDrafts(prevDraft, syncedPolicy, prevCommitted)
+            if (crossTabPolicyRevRef.current !== revAtStart) return
+            commitSecurityPolicyFromRead(
+              syncedPolicy,
+              policyCommitAtStart,
+              policyBaselineAtStart,
+              opScope
             )
           })
           .catch(() => {})
@@ -1524,16 +1737,16 @@ export default function RymonConnect() {
     if (genDevicesMax > currentUserLimits.maxDevices) {
       setGenDevicesMax(Math.max(1, currentUserLimits.maxDevices))
     }
-    if (registeredApps.length > 0) {
-      if (connectSelectedApp.toLowerCase() !== 'free fire max' && connectSelectedApp !== 'Custom') {
-        const exists = registeredApps.some((a) => (a?.name || '').toLowerCase() === connectSelectedApp.toLowerCase())
-        if (!exists) {
-          setConnectSelectedApp('Free Fire MAX')
-          localStorage.setItem('rymon_connect_selected_app', 'Free Fire MAX')
-        }
+    if (hasHydratedRegistry && registeredApps.length > 0) {
+      if (
+        !isCanonicalFreeFireApp(connectSelectedApp) &&
+        !findRegisteredAppEntry(registeredApps, connectSelectedApp)
+      ) {
+        setConnectSelectedApp('Free Fire MAX')
+        localStorage.setItem('rymon_connect_selected_app', 'Free Fire MAX')
       }
     }
-  }, [registeredApps, genGame, connectSelectedApp, isCustomAppMode, permittedGenApps, currentUserLimits, genDuration, genQuantity, genDevicesMax])
+  }, [hasHydratedRegistry, registeredApps, genGame, connectSelectedApp, isCustomAppMode, permittedGenApps, currentUserLimits, genDuration, genQuantity, genDevicesMax])
 
   // 3. Keep expiry countdown in sync with selected license key (zero secondary table/Realtime sockets)
   useEffect(() => {
@@ -1786,6 +1999,19 @@ export default function RymonConnect() {
     setNewAppName('')
     setNewAppPackage('')
     setNewAppDesc('')
+    setNewAppVersion('1.0.0')
+    setNewAppVersionMode('strict')
+    setConnectCustomAppVersion('1.0.0')
+    setConnectCustomAppMode('strict')
+    setIsRegisteringConnectApp(false)
+    setConnectConflictPending(false)
+    setHasHydratedRegistry(!supabase)
+    connectRegFormRevRef.current += 1
+    setConnectVersionSaving(false)
+    testConnectIsAutoRef.current = true
+    testConnectAutoDefaultRef.current = '1.0.0'
+    setTestConnectVersion('1.0.0')
+    connectBaselineRef.current = null
     setAppActionError('')
     setAppActionSuccess('')
     setFlippedAppIds({})
@@ -2314,7 +2540,7 @@ export default function RymonConnect() {
         String(a?.name || '').trim().toLowerCase() === cleanGame.toLowerCase() ||
         String(a?.id || '').trim().toLowerCase() === cleanGame.toLowerCase()
     )
-    const verInfo = resolveEffectiveAppVersionPolicy(matchedApp, securityPolicy)
+    const verInfo = resolveEffectiveAppVersionPolicy(matchedApp, committedSecurityPolicyRef.current)
     const dlUrl = String(matchedApp?.download_url || '').trim()
 
     return [
@@ -3140,11 +3366,11 @@ export default function RymonConnect() {
     const cleanLatest = hasLatest ? String(patch.apk_latest_version || '').trim() : ''
     const cleanMin = hasMin ? (String(patch.apk_min_version || '').trim() || cleanLatest) : ''
     if (hasLatest && cleanLatest && !isComparableSemVer(cleanLatest)) {
-      showToast('❌ Invalid Latest Version format (use e.g. 2.5 or 2.5.0)')
+      showToast('❌ Invalid Latest Version format (use e.g. 1.0.0 or 1.1.1)')
       return
     }
     if (hasMin && cleanMin && !isComparableSemVer(cleanMin)) {
-      showToast('❌ Invalid Min Version format (use e.g. 2.4 or 2.4.0)')
+      showToast('❌ Invalid Min Version format (use e.g. 1.0.0 or 1.1.1)')
       return
     }
     const normalizedPatch: Partial<SovereignSecurityPolicy> = {
@@ -3159,11 +3385,11 @@ export default function RymonConnect() {
       forceAppsSync: syncAppVersionMirror
     })
     if (!isRegistrySessionActive(policyOpScope)) return
-    const prevCommitted = committedSecurityPolicyRef.current
-    committedSecurityPolicyRef.current = res.policy
-    setSecurityPolicy((prevDraft) =>
-      mergePolicyPreservingUnsavedDrafts(prevDraft, res.policy, prevCommitted, normalizedPatch)
-    )
+    if (res.success || res.partialSyncError) {
+      commitSecurityPolicyFromWrite(res.policy, normalizedPatch)
+    } else {
+      applyCommittedSecurityPolicy(res.policy)
+    }
     if (res.registeredApps && typeof res.commitVersion === 'number') {
       commitRegisteredAppsFromWrite(res.registeredApps, res.commitVersion, policyOpScope)
     }
@@ -3633,14 +3859,20 @@ export default function RymonConnect() {
   }
 
   const handleTestConnectApi = async (edgeVersionOnly: boolean = false) => {
+    if (isRegisteringConnectApp) {
+      showToast('Click 💾 Save & Activate first to test this application.')
+      return
+    }
     const isVersionOnly = edgeVersionOnly === true
     setTestConnectLoading(true)
     setTestConnectResult('')
-    const targetApp = (connectSelectedApp === 'Custom' || connectSelectedApp === '__CUSTOM__') ? (connectCustomAppName.trim() || 'Tool X') : connectSelectedApp
+    const selectedRec = findRegisteredAppEntry(registeredApps, connectSelectedApp)
+    const targetApp = isRegisteringConnectApp
+      ? (connectCustomAppName.trim() || 'Tool X')
+      : (selectedRec?.name || connectSelectedApp || 'Free Fire MAX')
     const targetSecret = getAppSecret(targetApp, registeredApps)
-    const matchedRecord = registeredApps.find((a) => String(a?.name || '').trim().toLowerCase() === targetApp.toLowerCase())
-    const versionPolicy = resolveEffectiveAppVersionPolicy(matchedRecord, securityPolicy)
-    const clientVer = testConnectVersion.trim() || (isVersionOnly ? versionPolicy.version : '')
+    const matchedRecord = findRegisteredAppEntry(registeredApps, targetApp)
+    const clientVer = testConnectVersion.trim()
 
     try {
       // 1. Primary: Edge Gateway (zero Supabase calls for version-only or rejected outdated builds)
@@ -3666,14 +3898,36 @@ export default function RymonConnect() {
         },
         body: JSON.stringify(requestBody)
       })
-      const json = await res.json()
-      setTestConnectResult(JSON.stringify(json, null, 2))
-      if (json.status || json.success || json.valid) {
+      const rawText = await res.text()
+      let json: Record<string, unknown> | null = null
+      try {
+        const parsed = rawText ? JSON.parse(rawText) : null
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          json = parsed as Record<string, unknown>
+        }
+      } catch {}
+      const isStructuredVerdict =
+        json !== null &&
+        ('status' in json || 'success' in json || 'valid' in json || 'reason' in json || 'maintenance' in json)
+      if (!isStructuredVerdict) {
+        if (res.status >= 500 || !res.ok || !json) {
+          throw new Error(rawText || `Gateway HTTP ${res.status}`)
+        }
+      }
+      const verdictJson = json || { status: false, success: false, reason: rawText || `Gateway HTTP ${res.status}` }
+      setTestConnectResult(JSON.stringify(verdictJson, null, 2))
+      const dataObj =
+        verdictJson.data && typeof verdictJson.data === 'object'
+          ? (verdictJson.data as Record<string, unknown>)
+          : null
+      const forceUpd = Boolean(verdictJson.force_update || dataObj?.force_update)
+      const isOk = res.ok && Boolean(verdictJson.status || verdictJson.success || verdictJson.valid) && !forceUpd
+      if (isOk) {
         showToast(isVersionOnly
           ? `✅ [${targetApp}] Edge version check passed (0 DB RPCs)!`
           : `✅ [${targetApp}] Key authenticated!`)
       } else {
-        showToast(`❌ [${targetApp}] ${json.reason || json.message || 'Verification rejected'}`)
+        showToast(`❌ [${targetApp}] ${String(verdictJson.reason || verdictJson.message || 'Verification rejected')}`)
       }
     } catch (gatewayErr: unknown) {
       if (isVersionOnly) {
@@ -3684,29 +3938,347 @@ export default function RymonConnect() {
       }
       // 2. Direct RYMON RPC Fallback (full license check only)
       try {
-        const resRpc = await fetch(SOVEREIGN_CONNECT_CONFIG.endpoint_url, {
+        const rpcHeaders = {
+          'apikey': SOVEREIGN_CONNECT_CONFIG.anon_key,
+          'Authorization': `Bearer ${SOVEREIGN_CONNECT_CONFIG.anon_key}`,
+          'Content-Type': 'application/json'
+        }
+        const baseRpcBody = {
+          p_license_key: testConnectKey.trim(),
+          p_hwid: testConnectHwid.trim(),
+          p_game: targetApp,
+          p_secret: targetSecret
+        }
+        let resRpc = await fetch(SOVEREIGN_CONNECT_CONFIG.endpoint_url, {
           method: 'POST',
-          headers: {
-            'apikey': SOVEREIGN_CONNECT_CONFIG.anon_key,
-            'Authorization': `Bearer ${SOVEREIGN_CONNECT_CONFIG.anon_key}`,
-            'Content-Type': 'application/json'
-          },
+          headers: rpcHeaders,
           body: JSON.stringify({
-            p_license_key: testConnectKey.trim(),
-            p_hwid: testConnectHwid.trim(),
-            p_game: targetApp,
-            p_secret: targetSecret
+            ...baseRpcBody,
+            p_version: clientVer || ''
           })
         })
-        const jsonRpc = await resRpc.json()
-        setTestConnectResult(JSON.stringify(jsonRpc, null, 2))
-        showToast('Verified via direct RPC fallback')
+        const parseRpcJson = async (resp: Response): Promise<Record<string, unknown> | null> => {
+          const raw = await resp.text()
+          if (!raw) return null
+          try {
+            const parsed = JSON.parse(raw)
+            return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+          } catch {
+            return { raw_response: raw, status_code: resp.status }
+          }
+        }
+        let jsonRpc = await parseRpcJson(resRpc)
+        if (
+          resRpc.status === 404 ||
+          jsonRpc?.code === 'PGRST202' ||
+          String(jsonRpc?.message || '').includes('Could not find the function')
+        ) {
+          const gate = await preflightLegacyRpcVersionGate(
+            targetApp,
+            clientVer,
+            matchedRecord,
+            committedSecurityPolicyRef.current,
+            true
+          )
+          if (!gate.ok) {
+            const rejectedPayload = {
+              valid: false,
+              status: false,
+              update_required: gate.updateRequired,
+              force_update: gate.forceUpdate,
+              current_version: gate.currentVersion,
+              min_version: gate.minVersion,
+              download_url: gate.downloadUrl,
+              error: gate.error
+            }
+            setTestConnectResult(JSON.stringify(rejectedPayload, null, 2))
+            showToast(`❌ [${targetApp}] ${gate.error}`)
+            return
+          }
+          resRpc = await fetch(SOVEREIGN_CONNECT_CONFIG.endpoint_url, {
+            method: 'POST',
+            headers: rpcHeaders,
+            body: JSON.stringify(baseRpcBody)
+          })
+          jsonRpc = await parseRpcJson(resRpc)
+        }
+        setTestConnectResult(JSON.stringify(jsonRpc ?? { status: resRpc.status }, null, 2))
+        if (jsonRpc?.valid) {
+          showToast(`✅ [${targetApp}] Verified via direct RPC fallback`)
+        } else {
+          showToast(`❌ [${targetApp}] ${String(jsonRpc?.error || jsonRpc?.message || `Direct RPC rejected (HTTP ${resRpc.status})`)}`)
+        }
       } catch (fallbackErr: unknown) {
         const errMsg = fallbackErr instanceof Error ? fallbackErr.message : 'Network connection error'
         setTestConnectResult(JSON.stringify({ error: errMsg }, null, 2))
       }
     } finally {
       setTestConnectLoading(false)
+    }
+  }
+
+  const handleRetryGlobalPolicyMirror = async (closeModalOnSuccess: boolean = false) => {
+    if (!pendingPolicyMirrorRetry || editAppOpRef.current) return
+    editAppOpRef.current = true
+    setEditAppLoading(true)
+    const opScope = getCurrentSessionScopeId()
+    try {
+      const retryRes = await retryFfMaxPolicyMirror(
+        {
+          version: pendingPolicyMirrorRetry.version,
+          min_version: pendingPolicyMirrorRetry.min_version,
+          version_mode: pendingPolicyMirrorRetry.version_mode,
+          force_update: pendingPolicyMirrorRetry.force_update
+        },
+        pendingPolicyMirrorRetry.failedGlobalBaseline,
+        opScope
+      )
+      commitRegisteredAppsFromWrite(retryRes.apps, retryRes.commitVersion, opScope)
+      if (!isRegistrySessionActive(opScope)) return
+      if (retryRes.committedPolicy) {
+        commitSecurityPolicyFromWrite(retryRes.committedPolicy)
+      }
+      if (!retryRes.success) {
+        if (retryRes.staleAppChanged) {
+          const refreshedRow = retryRes.apps.find(isCanonicalFreeFireAppRow)
+          const effectivePolicy = retryRes.committedPolicy || committedSecurityPolicyRef.current
+          if (refreshedRow && editingApp) {
+            applyEditorStateFromRow(refreshedRow, effectivePolicy)
+          }
+          setUnfinishedGlobalMirrorPending(false)
+          setPendingPolicyMirrorRetry(null)
+          showToast(`⚠️ ${retryRes.error}`)
+        } else if (retryRes.stalePolicyChanged && retryRes.refreshedGlobalBaseline) {
+          setPendingPolicyMirrorRetry((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  failedGlobalBaseline: retryRes.refreshedGlobalBaseline,
+                  error: retryRes.error || prev.error
+                }
+              : prev
+          )
+          showToast(`⚠️ ${retryRes.error}`)
+        } else {
+          setPendingPolicyMirrorRetry((prev) =>
+            prev ? { ...prev, error: retryRes.error || 'Mirror failed.' } : prev
+          )
+          showToast(`❌ ${retryRes.error || 'Failed to mirror Global Security Policy.'}`)
+        }
+        return
+      }
+      setUnfinishedGlobalMirrorPending(false)
+      setPendingPolicyMirrorRetry(null)
+      if (closeModalOnSuccess && editingApp) {
+        setEditingApp(null)
+      }
+      showToast('✅ Synced Global Security Policy mirror cleanly!')
+    } catch (err: unknown) {
+      if (isRegistrySessionActive(opScope)) {
+        const msg = err instanceof Error ? err.message : 'Failed to mirror policy'
+        showToast(`❌ ${msg}`)
+      }
+    } finally {
+      editAppOpRef.current = false
+      setEditAppLoading(false)
+    }
+  }
+
+  const handleSaveConnectAppVersion = async () => {
+    if (connectVersionOpRef.current) return
+    if (isRegisteringConnectApp) {
+      showToast('Enter your custom app name and click Save & Activate first.')
+      return
+    }
+    const targetApp = findRegisteredAppEntry(registeredApps, connectSelectedApp)
+    if (!targetApp) {
+      showToast(`Application "${connectSelectedApp}" is not registered yet. Save it first.`)
+      return
+    }
+    const cleanVer = connectDraftVersion.trim() || '1.0.0'
+    const cleanMin =
+      connectDraftMode === 'strict' ? cleanVer : (connectDraftMinVersion.trim() || cleanVer)
+    const baselinePolicy = committedSecurityPolicyRef.current
+    const currentEff = resolveEffectiveAppVersionPolicy(targetApp, baselinePolicy)
+    const hasExplicit = Boolean(targetApp.version_mode) || typeof targetApp.force_update === 'boolean'
+    const liveSnapshotMode: KeyAuthVersionMode | 'inherit' =
+      isCanonicalFreeFireAppRow(targetApp) && !hasExplicit ? 'inherit' : currentEff.versionMode
+    const baseline =
+      connectBaselineRef.current &&
+      connectBaselineRef.current.app.toLowerCase() === targetApp.name.toLowerCase()
+        ? connectBaselineRef.current
+        : {
+            app: targetApp.name,
+            version: currentEff.version,
+            minVersion: currentEff.minVersion,
+            versionMode: currentEff.versionMode,
+            snapshotMode: liveSnapshotMode,
+            downloadUrl: String(targetApp.download_url || '').trim()
+          }
+    const cleanDl = connectDraftDownloadUrl.trim()
+    const versionRuleEdited =
+      connectDraftMode !== baseline.versionMode ||
+      cleanVer !== baseline.version ||
+      (connectDraftMode === 'minimum' && cleanMin !== baseline.minVersion)
+    const downloadUrlEdited = cleanDl !== baseline.downloadUrl
+    if (downloadUrlEdited && !isValidHttpDownloadUrl(cleanDl)) {
+      showToast('❌ Invalid Download URL (must start with http:// or https://)')
+      return
+    }
+    if (versionRuleEdited) {
+      if (!isComparableSemVer(cleanVer)) {
+        showToast('❌ Invalid version format (use e.g. 1.0.0 or 1.1.1)')
+        return
+      }
+      if (!isComparableSemVer(cleanMin)) {
+        showToast('❌ Invalid Min Allowed Version format (use e.g. 1.0.0 or 1.1.1)')
+        return
+      }
+      if (connectDraftMode === 'minimum' && compareSemVer(cleanMin, cleanVer) > 0) {
+        showToast('❌ Min Allowed Version cannot be higher than Latest Version')
+        return
+      }
+    }
+    if (!versionRuleEdited && !downloadUrlEdited) {
+      showToast('No changes to publish.')
+      return
+    }
+    const isTargetFfMax = isCanonicalFreeFireAppRow(targetApp)
+    const saveTargetIdLower = String(targetApp.id || '').trim().toLowerCase()
+    const saveTargetAppLower = targetApp.name.toLowerCase()
+    const draftAtSaveStart = { ...connectDraftRef.current }
+    const expectedSnapshot: ExpectedAppVersionSnapshot = versionRuleEdited
+      ? {
+          version: baseline.version,
+          min_version: baseline.minVersion,
+          version_mode: baseline.snapshotMode,
+          ...(downloadUrlEdited ? { download_url: baseline.downloadUrl } : {})
+        }
+      : { download_url: baseline.downloadUrl }
+    connectVersionOpRef.current = true
+    setConnectVersionSaving(true)
+    const opScope = getCurrentSessionScopeId()
+    try {
+      const { apps: updated, commitVersion, policySyncError, committedPolicy, failedGlobalBaseline, versionConflict } =
+        await updateRegisteredAppWithResult(
+          targetApp.id || targetApp.name,
+          {
+            ...(versionRuleEdited
+              ? {
+                  version: cleanVer,
+                  min_version: cleanMin,
+                  version_mode: connectDraftMode,
+                  force_update: connectDraftMode !== 'optional'
+                }
+              : {}),
+            ...(downloadUrlEdited ? { download_url: cleanDl } : {})
+          },
+          !versionRuleEdited,
+          opScope,
+          expectedSnapshot
+        )
+      commitRegisteredAppsFromWrite(updated, commitVersion, opScope)
+      if (!isRegistrySessionActive(opScope)) return
+      const effectivePolicy = committedPolicy || committedSecurityPolicyRef.current
+      if (committedPolicy) {
+        commitSecurityPolicyFromWrite(effectivePolicy)
+      } else {
+        applyCommittedSecurityPolicy(effectivePolicy)
+      }
+      const activeSelectionKey = String(connectSelectedAppRef.current || '').trim().toLowerCase()
+      const stillSelectedApp =
+        !isRegisteringConnectAppRef.current &&
+        (activeSelectionKey === saveTargetAppLower ||
+          (Boolean(saveTargetIdLower) && activeSelectionKey === saveTargetIdLower))
+      const currentDraftNow = connectDraftRef.current
+      if (versionConflict) {
+        const refreshedRow = findRegisteredAppEntry(updated, targetApp.id || targetApp.name)
+        if (isTargetFfMax && versionRuleEdited) {
+          clearObsoletePendingRetry(refreshedRow, effectivePolicy)
+        }
+        const refreshedEff = resolveEffectiveAppVersionPolicy(refreshedRow || targetApp, effectivePolicy)
+        const refreshedHasExplicit =
+          Boolean(refreshedRow?.version_mode) || typeof refreshedRow?.force_update === 'boolean'
+        const refreshedDl = String(refreshedRow?.download_url ?? targetApp.download_url ?? '').trim()
+        if (stillSelectedApp) {
+          connectBaselineRef.current = {
+            app: targetApp.name,
+            version: refreshedEff.version,
+            minVersion: refreshedEff.minVersion,
+            versionMode: refreshedEff.versionMode,
+            snapshotMode:
+              isCanonicalFreeFireAppRow(refreshedRow || targetApp) && !refreshedHasExplicit
+                ? 'inherit'
+                : refreshedEff.versionMode,
+            downloadUrl: refreshedDl
+          }
+          setConnectDraftVersion(
+            pickConflictDraftField(currentDraftNow.version, draftAtSaveStart.version, baseline.version, refreshedEff.version)
+          )
+          setConnectDraftMinVersion(
+            pickConflictDraftField(currentDraftNow.minVersion, draftAtSaveStart.minVersion, baseline.minVersion, refreshedEff.minVersion)
+          )
+          setConnectDraftMode(
+            pickConflictDraftField(currentDraftNow.mode, draftAtSaveStart.mode, baseline.versionMode, refreshedEff.versionMode)
+          )
+          setConnectDraftDownloadUrl(
+            pickConflictDraftField(currentDraftNow.downloadUrl, draftAtSaveStart.downloadUrl, baseline.downloadUrl, refreshedDl)
+          )
+          setConnectConflictPending(true)
+        }
+        showToast(
+          `⚠️ ${targetApp.name} updated in another session (live: v${refreshedEff.version} ${refreshedEff.versionMode.toUpperCase()}${refreshedDl ? `, URL set` : ''}). Kept your draft—click Update to overwrite or Discard Draft below.`
+        )
+        return
+      }
+      setConnectConflictPending(false)
+      if (stillSelectedApp) {
+        connectBaselineRef.current = {
+          app: targetApp.name,
+          version: versionRuleEdited ? cleanVer : currentEff.version,
+          minVersion: versionRuleEdited ? cleanMin : currentEff.minVersion,
+          versionMode: versionRuleEdited ? connectDraftMode : currentEff.versionMode,
+          snapshotMode: versionRuleEdited ? connectDraftMode : liveSnapshotMode,
+          downloadUrl: downloadUrlEdited ? cleanDl : String(targetApp.download_url || '').trim()
+        }
+        if (versionRuleEdited && (connectDraftRef.current.mode !== 'minimum' || connectDraftRef.current.minVersion === draftAtSaveStart.minVersion)) {
+          setConnectDraftMinVersion(cleanMin)
+        }
+      }
+      if (policySyncError) {
+        setUnfinishedGlobalMirrorPending(false)
+        setPendingPolicyMirrorRetry({
+          version: cleanVer,
+          min_version: cleanMin,
+          version_mode: connectDraftMode,
+          force_update: connectDraftMode !== 'optional',
+          error: policySyncError,
+          failedGlobalBaseline
+        })
+        showToast(
+          `⚠️ Saved ${targetApp.name} v${cleanVer}, but global policy mirror needs confirmation below.`
+        )
+        return
+      }
+      if (isTargetFfMax && versionRuleEdited) {
+        setUnfinishedGlobalMirrorPending(false)
+        setPendingPolicyMirrorRetry(null)
+      }
+      showToast(
+        versionRuleEdited
+          ? connectDraftMode === 'strict'
+            ? `🔒 ${targetApp.name} updated to v${cleanVer}+ — older builds blocked!`
+            : `✅ ${targetApp.name} updated to v${cleanVer} (${connectDraftMode.toUpperCase()})`
+          : `✅ Updated download URL for ${targetApp.name}${isTargetFfMax && liveSnapshotMode === 'inherit' ? ' (kept Global Policy inheritance)' : ''}!`
+      )
+    } catch (err: unknown) {
+      if (isRegistrySessionActive(opScope)) {
+        const msg = err instanceof Error ? err.message : 'Failed to update app version'
+        showToast(`❌ ${msg}`)
+      }
+    } finally {
+      connectVersionOpRef.current = false
+      setConnectVersionSaving(false)
     }
   }
 
@@ -3718,29 +4290,52 @@ export default function RymonConnect() {
       setAppActionError('Application / Game name cannot be empty')
       return
     }
+    const cleanVer = newAppVersion.trim() || '1.0.0'
+    if (!isComparableSemVer(cleanVer)) {
+      setAppActionError('Invalid Version format (use numeric SemVer e.g. 1.0.0 or 1.1.1)')
+      return
+    }
     addAppOpRef.current = true
     setAppsLoading(true)
     setAppActionError('')
     setAppActionSuccess('')
     const opScope = getCurrentSessionScopeId()
     try {
-      const { apps: updated, commitVersion } = await addRegisteredAppWithResult(
+      const { apps: updated, commitVersion, app: storedApp, alreadyExists } = await addRegisteredAppWithResult(
         {
           name: cleanName,
           package_name: newAppPackage.trim(),
           platform: newAppPlatform,
           icon: newAppIcon || '🎮',
+          version: cleanVer,
+          min_version: cleanVer,
+          version_mode: newAppVersionMode,
+          force_update: newAppVersionMode !== 'optional',
           description: newAppDesc.trim()
         },
         opScope
       )
       commitRegisteredAppsFromWrite(updated, commitVersion, opScope)
       if (!isRegistrySessionActive(opScope)) return
+      const storedPolicy = resolveEffectiveAppVersionPolicy(storedApp, committedSecurityPolicyRef.current)
+      if (alreadyExists) {
+        setAppActionSuccess(
+          `"${storedApp.name}" is already registered (v${storedPolicy.version} • ${storedPolicy.versionMode.toUpperCase()}). Update its version via Edit Config or Connect API.`
+        )
+        showToast(
+          `ℹ️ "${storedApp.name}" already exists (v${storedPolicy.version} • ${storedPolicy.versionMode.toUpperCase()})`
+        )
+        return
+      }
       setNewAppName('')
       setNewAppPackage('')
       setNewAppDesc('')
-      setAppActionSuccess(`Successfully registered "${cleanName}" in ecosystem!`)
-      showToast(`Registered app "${cleanName}"`)
+      setNewAppVersion('1.0.0')
+      setNewAppVersionMode('strict')
+      setAppActionSuccess(
+        `Successfully registered "${storedApp.name}" (v${storedPolicy.version} • ${storedPolicy.versionMode.toUpperCase()})!`
+      )
+      showToast(`Registered app "${storedApp.name}" (v${storedPolicy.version})`)
     } catch (err: unknown) {
       if (isRegistrySessionActive(opScope)) {
         const errMsg = err instanceof Error ? err.message : 'Failed to register application'
@@ -3778,8 +4373,13 @@ export default function RymonConnect() {
           }
         } catch {}
       }
-      if (connectSelectedAppRef.current.trim().toLowerCase() === deletedNameLower) {
-        setConnectSelectedApp((prev) => (prev.trim().toLowerCase() === deletedNameLower ? 'Free Fire MAX' : prev))
+      const deletedIdLower = String(app.id || '').trim().toLowerCase()
+      const curConnectLower = connectSelectedAppRef.current.trim().toLowerCase()
+      if (curConnectLower === deletedNameLower || (deletedIdLower && curConnectLower === deletedIdLower)) {
+        setConnectSelectedApp((prev) => {
+          const prevLower = prev.trim().toLowerCase()
+          return prevLower === deletedNameLower || (deletedIdLower && prevLower === deletedIdLower) ? 'Free Fire MAX' : prev
+        })
         try {
           localStorage.setItem('rymon_connect_selected_app', 'Free Fire MAX')
         } catch {}
@@ -3860,6 +4460,7 @@ export default function RymonConnect() {
       setActionSuccessMsg('')
     }, 3500)
   }
+  showToastRef.current = showToast
 
   const [heartbeatExpiryTick, setHeartbeatExpiryTick] = useState(0)
   useEffect(() => {
@@ -4260,7 +4861,6 @@ export default function RymonConnect() {
         setBonusCreatorOverride(null)
       } else if (editingApp && !editAppLoading) {
         setEditingApp(null)
-        setPendingPolicyMirrorRetry(null)
       } else if (showBulkExtendModal && !bulkExtendBusy) {
         setShowBulkExtendModal(false)
         setBulkExtendCreatorOverride(null)
@@ -6209,7 +6809,7 @@ export default function RymonConnect() {
                           {isCustomAppMode && isRootOwner && (
                             <div style={{ marginTop: '10px', padding: '10px 12px', background: 'rgba(5, 223, 114, 0.08)', borderRadius: '8px', border: '1px solid rgba(5, 223, 114, 0.35)' }}>
                               <label style={{ ...styles.formLabel, color: '#05df72', marginBottom: '4px', display: 'block' }}>
-                                TYPE ANY CUSTOM APP OR GAME NAME:
+                                TYPE ANY CUSTOM APP OR GAME NAME (DEFAULTS TO v1.0.0 STRICT):
                               </label>
                               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                                 <input
@@ -6270,7 +6870,7 @@ export default function RymonConnect() {
                                 String(a?.name || '').trim().toLowerCase() === activeAppName.toLowerCase() ||
                                 String(a?.id || '').trim().toLowerCase() === activeAppName.toLowerCase()
                             )
-                            const verInfo = resolveEffectiveAppVersionPolicy(matchedAppRec, securityPolicy)
+                            const verInfo = resolveEffectiveAppVersionPolicy(matchedAppRec, committedSecurityPolicy)
                             const dlUrl = String(matchedAppRec?.download_url || '').trim()
                             return (
                               <div style={{ marginTop: '6px', fontSize: '11.5px', lineHeight: '1.4', display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -9224,7 +9824,7 @@ export default function RymonConnect() {
                         <div>
                           <div style={styles.settingTitle}>Force Version Check (Default KeyAuth Policy)</div>
                           <div style={styles.settingSub}>
-                            Block builds older than Min v{securityPolicy.apk_min_version || securityPolicy.apk_latest_version} (Latest: v{securityPolicy.apk_latest_version}). Turn OFF to let old + new builds run.
+                            Block builds older than Min v{securityPolicy.apk_min_version || securityPolicy.apk_latest_version || '1.0.0'} (Latest: v{securityPolicy.apk_latest_version || '1.0.0'}). Turn OFF only to allow older builds.
                           </div>
                         </div>
                         <div
@@ -9262,7 +9862,7 @@ export default function RymonConnect() {
                                 apk_latest_version: e.target.value
                               })
                             }
-                            placeholder="2.5"
+                            placeholder="1.0.0"
                             style={styles.keyInput}
                           />
                         </div>
@@ -9277,7 +9877,7 @@ export default function RymonConnect() {
                                 apk_min_version: e.target.value
                               })
                             }
-                            placeholder="2.4"
+                            placeholder="1.0.0"
                             style={styles.keyInput}
                           />
                         </div>
@@ -9913,14 +10513,16 @@ export default function RymonConnect() {
             )}
 
             {activeTab === 'connect-api' && isRootOwner && (() => {
-              const isCustomTypeMode = connectSelectedApp === 'Custom' || connectSelectedApp === '__CUSTOM__';
-              const effectiveConnectAppName = isCustomTypeMode ? (connectCustomAppName.trim() || 'Tool X') : (connectSelectedApp || 'Free Fire MAX');
+              const isCustomTypeMode = isRegisteringConnectApp;
+              const connectAppRecord = isCustomTypeMode
+                ? undefined
+                : findRegisteredAppEntry(registeredApps, connectSelectedApp);
+              const effectiveConnectAppName = isCustomTypeMode
+                ? (connectCustomAppName.trim() || 'Tool X')
+                : (connectAppRecord?.name || connectSelectedApp || 'Free Fire MAX');
               const currentSecret = getAppSecret(effectiveConnectAppName, registeredApps);
               const ownerUsername = currentUser?.username || 'debajoyti';
-              const connectAppRecord = registeredApps.find(
-                (a) => String(a?.name || '').trim().toLowerCase() === effectiveConnectAppName.toLowerCase()
-              );
-              const effectiveVersionPolicy = resolveEffectiveAppVersionPolicy(connectAppRecord, securityPolicy);
+              const effectiveVersionPolicy = resolveEffectiveAppVersionPolicy(connectAppRecord, committedSecurityPolicy);
               const effectiveAppVersion = effectiveVersionPolicy.version;
 
               // Code snippets
@@ -9958,7 +10560,135 @@ namespace KeyAuth {
             return size * nmemb;
         }
 
-        bool postJson(const std::string& jsonBody, std::string& outRes) {
+        struct JsonVerdict {
+            bool has_status = false, status = false;
+            bool has_success = false, success = false;
+            bool has_valid = false, valid = false;
+            bool force_update = false;
+            bool update_required = false;
+        };
+
+        struct StrictJsonParser {
+            const std::string& s;
+            size_t p = 0;
+
+            void skipWs() {
+                while (p < s.size() && (s[p] == ' ' || s[p] == '\\t' || s[p] == '\\n' || s[p] == '\\r')) ++p;
+            }
+            bool parseStr(std::string& out) {
+                if (p >= s.size() || s[p] != '"') return false;
+                ++p;
+                out.clear();
+                while (p < s.size()) {
+                    char c = s[p++];
+                    if (c == '"') return true;
+                    if ((unsigned char)c < 0x20) return false;
+                    if (c == '\\\\') {
+                        if (p >= s.size()) return false;
+                        char e = s[p++];
+                        if (e == 'u') {
+                            for (int i = 0; i < 4; ++i) {
+                                if (p >= s.size() || !((s[p] >= '0' && s[p] <= '9') || (s[p] >= 'a' && s[p] <= 'f') || (s[p] >= 'A' && s[p] <= 'F'))) return false;
+                                ++p;
+                            }
+                        } else if (e != '"' && e != '\\\\' && e != '/' && e != 'b' && e != 'f' && e != 'n' && e != 'r' && e != 't') {
+                            return false;
+                        }
+                        out.push_back(e);
+                    } else {
+                        out.push_back(c);
+                    }
+                }
+                return false;
+            }
+            bool parseBool(bool& val) {
+                if (s.compare(p, 4, "true") == 0) { p += 4; val = true; return true; }
+                if (s.compare(p, 5, "false") == 0) { p += 5; val = false; return true; }
+                return false;
+            }
+            bool skipPrim() {
+                if (s.compare(p, 4, "null") == 0) { p += 4; return true; }
+                bool b = false;
+                if (parseBool(b)) return true;
+                size_t start = p;
+                if (p < s.size() && s[p] == '-') ++p;
+                if (p >= s.size() || s[p] < '0' || s[p] > '9') return false;
+                while (p < s.size() && s[p] >= '0' && s[p] <= '9') ++p;
+                if (p < s.size() && s[p] == '.') {
+                    ++p;
+                    if (p >= s.size() || s[p] < '0' || s[p] > '9') return false;
+                    while (p < s.size() && s[p] >= '0' && s[p] <= '9') ++p;
+                }
+                if (p < s.size() && (s[p] == 'e' || s[p] == 'E')) {
+                    ++p;
+                    if (p < s.size() && (s[p] == '+' || s[p] == '-')) ++p;
+                    if (p >= s.size() || s[p] < '0' || s[p] > '9') return false;
+                    while (p < s.size() && s[p] >= '0' && s[p] <= '9') ++p;
+                }
+                return p > start;
+            }
+            bool skipAny() {
+                skipWs();
+                if (p >= s.size()) return false;
+                if (s[p] == '"') { std::string tmp; return parseStr(tmp); }
+                if (s[p] == '{') return parseObj(nullptr, false);
+                if (s[p] == '[') {
+                    ++p; skipWs();
+                    if (p < s.size() && s[p] == ']') { ++p; return true; }
+                    while (true) {
+                        if (!skipAny()) return false;
+                        skipWs();
+                        if (p < s.size() && s[p] == ',') { ++p; continue; }
+                        if (p < s.size() && s[p] == ']') { ++p; return true; }
+                        return false;
+                    }
+                }
+                return skipPrim();
+            }
+            bool parseObj(JsonVerdict* v, bool isRoot, bool isData = false) {
+                if (p >= s.size() || s[p] != '{') return false;
+                ++p; skipWs();
+                if (p < s.size() && s[p] == '}') { ++p; return true; }
+                while (true) {
+                    skipWs();
+                    std::string k;
+                    if (!parseStr(k)) return false;
+                    skipWs();
+                    if (p >= s.size() || s[p] != ':') return false;
+                    ++p; skipWs();
+                    if (v && (isRoot || isData)) {
+                        if (s[p] == 't' || s[p] == 'f') {
+                            bool b = false;
+                            if (!parseBool(b)) return false;
+                            if (isRoot && k == "status") { v->has_status = true; v->status = b; }
+                            else if (isRoot && k == "success") { v->has_success = true; v->success = b; }
+                            else if (isRoot && k == "valid") { v->has_valid = true; v->valid = b; }
+                            else if (k == "force_update") { if (b) v->force_update = true; }
+                            else if (k == "update_required") { if (b) v->update_required = true; }
+                        } else if (isRoot && k == "data" && p < s.size() && s[p] == '{') {
+                            if (!parseObj(v, false, true)) return false;
+                        } else if (!skipAny()) return false;
+                    } else if (!skipAny()) {
+                        return false;
+                    }
+                    skipWs();
+                    if (p < s.size() && s[p] == ',') { ++p; continue; }
+                    if (p < s.size() && s[p] == '}') { ++p; return true; }
+                    return false;
+                }
+            }
+        };
+
+        static bool parseVerdictJson(const std::string& json, JsonVerdict& out) {
+            StrictJsonParser parser{json, 0};
+            parser.skipWs();
+            if (!parser.parseObj(&out, true)) return false;
+            parser.skipWs();
+            return parser.p == json.size();
+        }
+
+        bool postJson(const std::string& jsonBody, std::string& outRes, long& outHttpCode) {
+            outHttpCode = 0;
             CURL* curl = curl_easy_init();
             if (!curl) {
                 response.success = false;
@@ -9976,6 +10706,9 @@ namespace KeyAuth {
             curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
 
             CURLcode res = curl_easy_perform(curl);
+            if (res == CURLE_OK) {
+                curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &outHttpCode);
+            }
             curl_slist_free_all(headers);
             curl_easy_cleanup(curl);
             return res == CURLE_OK;
@@ -9994,30 +10727,46 @@ namespace KeyAuth {
 
         bool checkVersion() {
             std::string resStr;
+            long httpCode = 0;
             std::string jsonBody = "{\\"mode\\":\\"version\\",\\"app\\":\\"" + name + "\\",\\"secret\\":\\"" + secret + "\\",\\"version\\":\\"" + version + "\\"}";
-            if (!postJson(jsonBody, resStr)) {
+            if (!postJson(jsonBody, resStr, httpCode)) {
                 response.success = false;
                 response.message = "Network error during edge check";
                 return false;
             }
-            response.update_required = resStr.find("\\"update_required\\":true") != std::string::npos;
-            response.force_update = resStr.find("\\"force_update\\":true") != std::string::npos;
-            response.success = resStr.find("\\"status\\":true") != std::string::npos && !response.force_update;
+            JsonVerdict v;
+            if (!parseVerdictJson(resStr, v)) {
+                response.success = false;
+                response.message = "Invalid JSON gateway response";
+                return false;
+            }
+            response.update_required = v.update_required;
+            response.force_update = v.force_update;
+            bool okFlag = (v.has_status && v.status) || (v.has_success && v.success) || (v.has_valid && v.valid);
+            response.success = (httpCode >= 200 && httpCode < 300) && okFlag && !v.force_update;
             response.message = response.success ? "Version OK" : resStr;
             return response.success;
         }
 
         void license(const std::string& key, const std::string& hwid = "DEVICE-SIM-ANDROID-9981") {
             std::string resStr;
+            long httpCode = 0;
             std::string jsonBody = "{\\"user_key\\":\\"" + key + "\\",\\"serial\\":\\"" + hwid + "\\",\\"app\\":\\"" + name + "\\",\\"secret\\":\\"" + secret + "\\",\\"version\\":\\"" + version + "\\"}";
-            if (!postJson(jsonBody, resStr)) {
+            if (!postJson(jsonBody, resStr, httpCode)) {
                 response.success = false;
                 response.message = "Gateway request failed";
                 return;
             }
-            response.update_required = resStr.find("\\"update_required\\":true") != std::string::npos;
-            response.force_update = resStr.find("\\"force_update\\":true") != std::string::npos;
-            if (resStr.find("\\"status\\":true") != std::string::npos) {
+            JsonVerdict v;
+            if (!parseVerdictJson(resStr, v)) {
+                response.success = false;
+                response.message = "Invalid JSON gateway response";
+                return;
+            }
+            response.update_required = v.update_required;
+            response.force_update = v.force_update;
+            bool okFlag = (v.has_status && v.status) || (v.has_success && v.success) || (v.has_valid && v.valid);
+            if ((httpCode >= 200 && httpCode < 300) && okFlag && !v.force_update) {
                 response.success = true;
                 response.message = "Authenticated successfully!";
             } else {
@@ -10140,6 +10889,7 @@ namespace KeyAuth
 
         private async Task<bool> SendRequest(object payload)
         {
+            Response = new Response();
             try
             {
                 var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
@@ -10151,16 +10901,16 @@ namespace KeyAuth
 
                 bool isStatus = root.TryGetProperty("status", out var s) && s.GetBoolean();
                 bool isSuccess = root.TryGetProperty("success", out var sc) && sc.GetBoolean();
+                bool isValid = root.TryGetProperty("valid", out var v) && v.GetBoolean();
                 bool rootForce = root.TryGetProperty("force_update", out var rfu) && rfu.GetBoolean();
                 bool rootUpdate = root.TryGetProperty("update_required", out var rur) && rur.GetBoolean();
 
-                Response.Success = isStatus || isSuccess;
                 Response.ForceUpdate = rootForce;
                 Response.UpdateRequired = rootUpdate;
                 Response.Message = root.TryGetProperty("message", out var m) ? m.GetString() :
                                   (root.TryGetProperty("reason", out var r) ? r.GetString() : "Unknown");
 
-                if (root.TryGetProperty("data", out var data))
+                if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
                 {
                     Response.Expiry = data.TryGetProperty("expiry", out var ex) ? ex.GetString() : "";
                     Response.Announcement = data.TryGetProperty("announcement", out var an) ? an.GetString() : "";
@@ -10169,6 +10919,7 @@ namespace KeyAuth
                     Response.DownloadUrl = data.TryGetProperty("download_url", out var dl) ? dl.GetString() : "";
                 }
 
+                Response.Success = res.IsSuccessStatusCode && (isStatus || isSuccess || isValid) && !Response.ForceUpdate;
                 return Response.Success;
             }
             catch (Exception ex)
@@ -10249,6 +11000,9 @@ public class KeyAuth {
 
     public static class ResponseData {
         public boolean success;
+        public boolean gatewayResponded;
+        public boolean retryableError;
+        public boolean maintenance;
         public boolean updateRequired;
         public boolean forceUpdate;
         public String message;
@@ -10271,6 +11025,11 @@ public class KeyAuth {
 
     private boolean post(JSONObject body) {
         HttpURLConnection conn = null;
+        response.gatewayResponded = false;
+        response.retryableError = false;
+        response.maintenance = false;
+        response.updateRequired = false;
+        response.forceUpdate = false;
         try {
             URL url = new URL(gatewayUrl);
             conn = (HttpURLConnection) url.openConnection();
@@ -10284,25 +11043,34 @@ public class KeyAuth {
                 os.write(body.toString().getBytes(StandardCharsets.UTF_8));
             }
 
-            BufferedReader br = new BufferedReader(new InputStreamReader(
-                conn.getResponseCode() >= 200 && conn.getResponseCode() < 300
-                    ? conn.getInputStream() : conn.getErrorStream()
-            ));
+            int code = conn.getResponseCode();
+            InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+            if (stream == null) {
+                throw new IOException("Empty response (HTTP " + code + ")");
+            }
             StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) sb.append(line);
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+            }
 
             JSONObject res = new JSONObject(sb.toString());
             JSONObject data = res.optJSONObject("data");
-            boolean ok = res.optBoolean("status", false) || res.optBoolean("valid", false);
-            response.success = ok;
+            response.gatewayResponded = true;
+            response.maintenance = res.optBoolean("maintenance", false) || (data != null && data.optBoolean("maintenance", false));
             response.updateRequired = res.optBoolean("update_required", false) || (data != null && data.optBoolean("update_required", false));
             response.forceUpdate = res.optBoolean("force_update", false) || (data != null && data.optBoolean("force_update", false));
+            boolean hasOkFlag = res.optBoolean("status", false) || res.optBoolean("success", false) || res.optBoolean("valid", false);
+            boolean ok = (code >= 200 && code < 300) && hasOkFlag && !response.forceUpdate;
+            response.retryableError = !ok && code >= 500 && !response.maintenance && !response.forceUpdate;
+            response.success = ok;
             response.downloadUrl = data != null ? data.optString("download_url", "") : "";
             response.message = ok ? "OK" : res.optString("reason", "Verification Failed");
             response.expiresAt = data != null ? data.optString("EXP", "") : res.optString("expires_at", "");
             return response.success;
         } catch (Exception e) {
+            response.gatewayResponded = false;
+            response.retryableError = true;
             response.success = false;
             response.message = e.getMessage();
             return false;
@@ -10355,11 +11123,24 @@ KeyAuth KeyAuthApp = new KeyAuth(
 
 KeyAuthApp.init();
 
+if (!KeyAuthApp.checkVersion()) {
+    if (KeyAuthApp.response.retryableError || !KeyAuthApp.response.gatewayResponded) {
+        // Transient network or gateway 5xx error: keep Activity open for retry
+        Toast.makeText(this, "Service temporarily unavailable (retry): " + KeyAuthApp.response.message, Toast.LENGTH_LONG).show();
+        return;
+    }
+    Toast.makeText(this, "Update or Maintenance: " + KeyAuthApp.response.message, Toast.LENGTH_LONG).show();
+    finish();
+    return;
+}
+
 boolean isAuth = KeyAuthApp.license(userKey, deviceHwid);
 if (isAuth) {
     Toast.makeText(this, "Access Granted to ${effectiveConnectAppName}!", Toast.LENGTH_SHORT).show();
-    // Optional background edge check: KeyAuthApp.checkVersion() (0 DB calls!)
     startActivity(new Intent(this, MainActivity.class));
+} else if (KeyAuthApp.response.retryableError || !KeyAuthApp.response.gatewayResponded) {
+    // Transient network or gateway 5xx error: keep Activity open for retry
+    Toast.makeText(this, "Service temporarily unavailable (retry): " + KeyAuthApp.response.message, Toast.LENGTH_LONG).show();
 } else {
     Toast.makeText(this, "Denied: " + KeyAuthApp.response.message, Toast.LENGTH_LONG).show();
     finish();
@@ -10385,7 +11166,12 @@ class KeyAuth:
             "secret": self.secret,
             "version": self.version
         }, timeout=10)
-        return r.json()
+        payload = r.json()
+        if not r.ok and isinstance(payload, dict):
+            payload["status"] = False
+            payload["success"] = False
+            payload["valid"] = False
+        return payload
 
     def license(self, key, hwid="PC_DEFAULT_HWID"):
         payload = {
@@ -10396,7 +11182,12 @@ class KeyAuth:
             "version": self.version
         }
         r = requests.post(self.gateway, json=payload, timeout=10)
-        return r.json()
+        res_json = r.json()
+        if not r.ok and isinstance(res_json, dict):
+            res_json["status"] = False
+            res_json["success"] = False
+            res_json["valid"] = False
+        return res_json
 
 # 1. Initialize KeyAuth Client
 KeyAuthApp = KeyAuth(
@@ -10409,10 +11200,12 @@ KeyAuthApp = KeyAuth(
 # 2. Authenticate Key
 res = KeyAuthApp.license("YOUR_LICENSE_KEY", "DEVICE_HWID")
 print("KeyAuth Response:", res)
-if res.get("status"):
+data_obj = res.get("data") or {}
+force_upd = bool(res.get("force_update") or data_obj.get("force_update"))
+if (res.get("status") or res.get("success") or res.get("valid")) and not force_upd:
     print("[+] Successfully Authenticated to ${effectiveConnectAppName}!")
-    if res.get("data", {}).get("update_required"):
-        print("[!] Optional update:", res["data"].get("download_url"))
+    if data_obj.get("update_required"):
+        print("[!] Optional update:", data_obj.get("download_url", ""))
 else:
     print("[-] Access Denied:", res.get("reason"))`;
 
@@ -10465,35 +11258,51 @@ curl -X POST "https://greenvest.shop/connect" \\
 
                       {/* App Switcher Buttons */}
                       <div style={{ display: 'flex', gap: '8px', background: 'rgba(5, 3, 11, 0.72)', padding: '5px', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.1)', flexWrap: 'wrap', alignItems: 'center' }}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConnectSelectedApp('Free Fire MAX')
-                            localStorage.setItem('rymon_connect_selected_app', 'Free Fire MAX')
-                          }}
-                          style={{
-                            ...styles.chipBtn,
-                            background: connectSelectedApp.toLowerCase() === 'free fire max' ? 'linear-gradient(135deg, #05df72 0%, #047857 100%)' : 'transparent',
-                            color: connectSelectedApp.toLowerCase() === 'free fire max' ? '#07090e' : '#cbd5e1',
-                            border: 'none',
-                            fontWeight: 800,
-                            padding: '6px 14px'
-                          }}
-                        >
-                          🎮 Free Fire MAX
-                        </button>
+                        {(() => {
+                          const ffMaxRow = registeredApps.find(isCanonicalFreeFireAppRow)
+                          const ffMaxKey = ffMaxRow?.id || ffMaxRow?.name || 'Free Fire MAX'
+                          const isFfSelected = !isRegisteringConnectApp && (
+                            connectAppRecord ? isCanonicalFreeFireAppRow(connectAppRecord) : isCanonicalFreeFireApp(connectSelectedApp)
+                          )
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                connectRegFormRevRef.current += 1
+                                setIsRegisteringConnectApp(false)
+                                setConnectConflictPending(false)
+                                setConnectSelectedApp(ffMaxKey)
+                                localStorage.setItem('rymon_connect_selected_app', ffMaxKey)
+                              }}
+                              style={{
+                                ...styles.chipBtn,
+                                background: isFfSelected ? 'linear-gradient(135deg, #05df72 0%, #047857 100%)' : 'transparent',
+                                color: isFfSelected ? '#07090e' : '#cbd5e1',
+                                border: 'none',
+                                fontWeight: 800,
+                                padding: '6px 14px'
+                              }}
+                            >
+                              🎮 Free Fire MAX
+                            </button>
+                          )
+                        })()}
 
                         {registeredApps
-                          .filter((a) => a && a.name && a.name.trim().toLowerCase() !== 'free fire max')
+                          .filter((a) => a && a.name && !isCanonicalFreeFireAppRow(a))
                           .map((app) => {
-                            const isSelected = connectSelectedApp.toLowerCase() === app.name.toLowerCase();
+                            const appKey = app.id || app.name
+                            const isSelected = !isRegisteringConnectApp && (connectAppRecord ? connectAppRecord === app : connectSelectedApp.toLowerCase() === app.name.toLowerCase());
                             return (
                               <button
-                                key={app.id || app.name}
+                                key={appKey}
                                 type="button"
                                 onClick={() => {
-                                  setConnectSelectedApp(app.name)
-                                  localStorage.setItem('rymon_connect_selected_app', app.name)
+                                  connectRegFormRevRef.current += 1
+                                  setIsRegisteringConnectApp(false)
+                                  setConnectConflictPending(false)
+                                  setConnectSelectedApp(appKey)
+                                  localStorage.setItem('rymon_connect_selected_app', appKey)
                                 }}
                                 style={{
                                   ...styles.chipBtn,
@@ -10512,13 +11321,14 @@ curl -X POST "https://greenvest.shop/connect" \\
                         <button
                           type="button"
                           onClick={() => {
-                            setConnectSelectedApp('Custom')
-                            localStorage.setItem('rymon_connect_selected_app', 'Custom')
+                            connectRegFormRevRef.current += 1
+                            setIsRegisteringConnectApp(true)
+                            setConnectConflictPending(false)
                           }}
                           style={{
                             ...styles.chipBtn,
-                            background: connectSelectedApp === 'Custom' ? 'linear-gradient(135deg, #a855f7 0%, #7e22ce 100%)' : 'transparent',
-                            color: connectSelectedApp === 'Custom' ? '#ffffff' : '#cbd5e1',
+                            background: isRegisteringConnectApp ? 'linear-gradient(135deg, #a855f7 0%, #7e22ce 100%)' : 'transparent',
+                            color: isRegisteringConnectApp ? '#ffffff' : '#cbd5e1',
                             border: 'none',
                             fontWeight: 800,
                             padding: '6px 14px'
@@ -10530,22 +11340,22 @@ curl -X POST "https://greenvest.shop/connect" \\
                     </div>
 
                     {/* Owner Action: Remove Registered App if currently selected */}
-                    {isOwner && connectSelectedApp.toLowerCase() !== 'free fire max' && connectSelectedApp !== 'Custom' && (
+                    {isOwner && !isRegisteringConnectApp && !isCanonicalFreeFireAppRow(connectAppRecord) && !isCanonicalFreeFireApp(effectiveConnectAppName) && (
                       <div style={{ marginTop: '12px', display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '8px' }}>
                         <span style={{ fontSize: '12px', color: '#94a3b8' }}>
-                          Target Application: <strong style={{ color: 'var(--accent-bright)' }}>{connectSelectedApp}</strong>
+                          Target Application: <strong style={{ color: 'var(--accent-bright)' }}>{effectiveConnectAppName}</strong>
                         </span>
                         <button
                           type="button"
                           onClick={async () => {
-                            const targetApp = registeredApps.find((a) => (a?.name || '').toLowerCase() === connectSelectedApp.toLowerCase())
+                            const targetApp = connectAppRecord
                             if (targetApp) {
                               await handleDeleteApp(targetApp)
-                            } else if (window.confirm(`Are you sure you want to remove "${connectSelectedApp}" from registered applications?`)) {
-                              const deletingNameLower = connectSelectedApp.trim().toLowerCase()
+                            } else if (window.confirm(`Are you sure you want to remove "${effectiveConnectAppName}" from registered applications?`)) {
+                              const deletingNameLower = effectiveConnectAppName.trim().toLowerCase()
                               const opScope = getCurrentSessionScopeId()
                               try {
-                                const { apps: updated, commitVersion } = await deleteRegisteredAppWithResult(connectSelectedApp, opScope)
+                                const { apps: updated, commitVersion } = await deleteRegisteredAppWithResult(effectiveConnectAppName, opScope)
                                 commitRegisteredAppsFromWrite(updated, commitVersion, opScope)
                                 if (!isRegistrySessionActive(opScope)) return
                                 if (connectSelectedAppRef.current.trim().toLowerCase() === deletingNameLower) {
@@ -10554,7 +11364,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                                     localStorage.setItem('rymon_connect_selected_app', 'Free Fire MAX')
                                   } catch {}
                                 }
-                                showToast(`Removed "${connectSelectedApp}"`)
+                                showToast(`Removed "${effectiveConnectAppName}"`)
                               } catch (err: unknown) {
                                 if (isRegistrySessionActive(opScope)) {
                                   showToast(`❌ ${err instanceof Error ? err.message : 'Failed to remove app'}`)
@@ -10582,89 +11392,427 @@ curl -X POST "https://greenvest.shop/connect" \\
                       </div>
                     )}
 
-                    {/* Custom App Name Input Row (Shown when Custom is selected) */}
-                    {connectSelectedApp === 'Custom' && (
-                      <div style={{ marginTop: '16px', padding: '14px 18px', background: 'var(--accent-soft)', borderRadius: '12px', border: '1px solid var(--accent-rim)', display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
-                        <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-bright)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                          CUSTOM APP NAME:
+                    {/* Custom App Name + Initial Version Row (Shown when registering new app) */}
+                    {isRegisteringConnectApp && (
+                      <div
+                        className="sg-card-box"
+                        style={{
+                          marginTop: '16px',
+                          padding: '16px 18px',
+                          background: 'var(--accent-soft)',
+                          borderRadius: '14px',
+                          border: '1px solid var(--accent-rim)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '12px'
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                          <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-bright)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                            ➕ Register New Isolated Application
+                          </div>
+                          <span style={{ fontSize: '11px', color: '#cbd5e1', background: 'rgba(5, 3, 11, 0.72)', border: '1px solid rgba(255, 255, 255, 0.12)', padding: '3px 10px', borderRadius: '999px' }}>
+                            Starts clean at v{connectCustomAppVersion.trim() || '1.0.0'} • {connectCustomAppMode.toUpperCase()}
+                          </span>
                         </div>
-                        <input
-                          type="text"
-                          value={connectCustomAppName}
-                          onChange={(e) => setConnectCustomAppName(e.target.value)}
-                          placeholder="e.g. Tool X, BGMI Tool, CODM Mod, Private App"
-                          style={{
-                            ...styles.keyInput,
-                            flex: 1,
-                            minWidth: 0,
-                            width: '100%',
-                            background: 'rgba(5, 3, 11, 0.85)',
-                            border: '1px solid var(--accent-core)',
-                            color: '#f8fafc',
-                            fontWeight: 700
-                          }}
-                        />
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const trimmed = connectCustomAppName.trim()
-                            if (!trimmed) {
-                              showToast('Please type an app name first.')
-                              return
-                            }
-                            const opScope = getCurrentSessionScopeId()
-                            try {
-                              const { apps: updated, commitVersion } = await addRegisteredAppWithResult(
-                                {
-                                  name: trimmed,
-                                  platform: 'Android Mobile',
-                                  icon: '🎮',
-                                  description: 'Pure KeyAuth Mobile Application'
-                                },
-                                opScope
-                              )
-                              commitRegisteredAppsFromWrite(updated, commitVersion, opScope)
-                              if (!isRegistrySessionActive(opScope)) return
-                              setConnectSelectedApp(trimmed)
-                              try {
-                                localStorage.setItem('rymon_connect_selected_app', trimmed)
-                              } catch {}
-                              showToast(`Successfully registered "${trimmed}"!`)
-                            } catch (err: unknown) {
-                              if (isRegistrySessionActive(opScope)) {
-                                const msg = err instanceof Error ? err.message : 'Failed to register app'
-                                showToast(msg)
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: '10px', alignItems: 'end' }}>
+                          <div>
+                            <label htmlFor="connect-custom-app-name" style={styles.formLabel}>APP NAME *</label>
+                            <input
+                              id="connect-custom-app-name"
+                              type="text"
+                              value={connectCustomAppName}
+                              onChange={(e) => {
+                                connectRegFormRevRef.current += 1
+                                setConnectCustomAppName(e.target.value)
+                              }}
+                              placeholder="e.g. Tool X, BGMI Mod, Private Loader"
+                              style={{
+                                ...styles.keyInput,
+                                width: '100%',
+                                background: 'rgba(5, 3, 11, 0.85)',
+                                border: '1px solid var(--accent-core)',
+                                color: '#f8fafc',
+                                fontWeight: 700
+                              }}
+                            />
+                          </div>
+
+                          <div>
+                            <label htmlFor="connect-custom-app-version" style={styles.formLabel}>INITIAL VERSION *</label>
+                            <input
+                              id="connect-custom-app-version"
+                              type="text"
+                              value={connectCustomAppVersion}
+                              onChange={(e) => {
+                                connectRegFormRevRef.current += 1
+                                setConnectCustomAppVersion(e.target.value)
+                              }}
+                              placeholder="1.0.0"
+                              className="sg-mono-num"
+                              style={{
+                                ...styles.keyInput,
+                                width: '100%',
+                                fontFamily: 'var(--mono-font)',
+                                background: 'rgba(5, 3, 11, 0.85)',
+                                border: '1px solid var(--accent-rim)',
+                                color: '#05df72',
+                                fontWeight: 700
+                              }}
+                            />
+                          </div>
+
+                          <div>
+                            <label htmlFor="connect-custom-app-mode" style={styles.formLabel}>VERSION GATE</label>
+                            <select
+                              id="connect-custom-app-mode"
+                              value={connectCustomAppMode}
+                              onChange={(e) => {
+                                connectRegFormRevRef.current += 1
+                                setConnectCustomAppMode(e.target.value as 'strict' | 'optional')
+                              }}
+                              style={{ ...styles.selectInput, width: '100%' }}
+                            >
+                              <option value="strict">🔒 Strict (vLatest+ Required, Block Old)</option>
+                              <option value="optional">🟢 Optional (Hint Only)</option>
+                            </select>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const trimmed = connectCustomAppName.trim()
+                              if (!trimmed) {
+                                showToast('Please type an app name first.')
+                                return
                               }
-                            }
-                          }}
-                          style={{
-                            ...styles.chipBtn,
-                            background: 'linear-gradient(135deg, var(--accent-bright) 0%, var(--accent-core) 100%)',
-                            color: 'var(--btn-ink)',
-                            border: '1px solid var(--accent-rim)',
-                            fontWeight: 800,
-                            padding: '6px 14px',
-                            whiteSpace: 'nowrap',
-                            cursor: 'pointer'
-                          }}
-                        >
-                          💾 Save App
-                        </button>
-                        <span style={{ fontSize: '11px', color: '#94a3b8' }}>
-                          💡 Pure KeyAuth Only (HWID lock &amp; license validation, no streamer remote panel)
-                        </span>
+                              const cleanVer = connectCustomAppVersion.trim() || '1.0.0'
+                              if (!isComparableSemVer(cleanVer)) {
+                                showToast('❌ Invalid Version format (use e.g. 1.0.0 or 1.1.1)')
+                                return
+                              }
+                              const regRevAtStart = connectRegFormRevRef.current
+                              const opScope = getCurrentSessionScopeId()
+                              try {
+                                const { apps: updated, commitVersion, app: storedApp, alreadyExists } = await addRegisteredAppWithResult(
+                                  {
+                                    name: trimmed,
+                                    platform: 'Android Mobile',
+                                    icon: '🎮',
+                                    version: cleanVer,
+                                    min_version: cleanVer,
+                                    version_mode: connectCustomAppMode,
+                                    force_update: connectCustomAppMode !== 'optional',
+                                    description: 'Isolated KeyAuth Application'
+                                  },
+                                  opScope
+                                )
+                                commitRegisteredAppsFromWrite(updated, commitVersion, opScope)
+                                if (!isRegistrySessionActive(opScope)) return
+                                const storedPolicy = resolveEffectiveAppVersionPolicy(
+                                  storedApp,
+                                  committedSecurityPolicyRef.current
+                                )
+                                if (connectRegFormRevRef.current === regRevAtStart) {
+                                  const nextSelectionKey = storedApp.id || storedApp.name
+                                  setIsRegisteringConnectApp(false)
+                                  setConnectSelectedApp(nextSelectionKey)
+                                  setConnectCustomAppVersion('1.0.0')
+                                  setConnectCustomAppMode('strict')
+                                  try {
+                                    localStorage.setItem('rymon_connect_selected_app', nextSelectionKey)
+                                  } catch {}
+                                }
+                                showToast(
+                                  alreadyExists
+                                    ? `ℹ️ "${storedApp.name}" already exists (v${storedPolicy.version} • ${storedPolicy.versionMode.toUpperCase()})`
+                                    : `✅ Registered "${storedApp.name}" (v${storedPolicy.version} • ${storedPolicy.versionMode.toUpperCase()})!`
+                                )
+                              } catch (err: unknown) {
+                                if (isRegistrySessionActive(opScope)) {
+                                  const msg = err instanceof Error ? err.message : 'Failed to register app'
+                                  showToast(`❌ ${msg}`)
+                                }
+                              }
+                            }}
+                            className="sg-cta-glow"
+                            style={{
+                              ...styles.submitBtn,
+                              marginTop: 0,
+                              padding: '10px 16px',
+                              fontWeight: 800,
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
+                            💾 Save &amp; Activate
+                          </button>
+                        </div>
                       </div>
                     )}
 
+                    {/* Live App Version Control Deck (Works for Free Fire MAX & every custom app) */}
+                    {!isRegisteringConnectApp && (
+                      <div
+                        className="sg-card-box"
+                        style={{
+                          marginTop: '16px',
+                          padding: '16px 18px',
+                          borderRadius: '14px',
+                          background: 'rgba(5, 3, 11, 0.78)',
+                          border: '1px solid var(--accent-rim)',
+                          boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.1)'
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: '12px', fontWeight: 800, color: '#f8fafc', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                              🛡️ Live Version Lock · {effectiveConnectAppName}
+                            </span>
+                            <span
+                              className="sg-mono-num"
+                              style={{
+                                fontSize: '10.5px',
+                                fontWeight: 800,
+                                padding: '3px 9px',
+                                borderRadius: '999px',
+                                background:
+                                  effectiveVersionPolicy.versionMode === 'strict'
+                                    ? 'rgba(239, 68, 68, 0.14)'
+                                    : effectiveVersionPolicy.versionMode === 'minimum'
+                                    ? 'rgba(245, 158, 11, 0.14)'
+                                    : 'rgba(16, 185, 129, 0.14)',
+                                border: `1px solid ${
+                                  effectiveVersionPolicy.versionMode === 'strict'
+                                    ? 'rgba(239, 68, 68, 0.42)'
+                                    : effectiveVersionPolicy.versionMode === 'minimum'
+                                    ? 'rgba(245, 158, 11, 0.42)'
+                                    : 'rgba(16, 185, 129, 0.4)'
+                                }`,
+                                color:
+                                  effectiveVersionPolicy.versionMode === 'strict'
+                                    ? '#fca5a5'
+                                    : effectiveVersionPolicy.versionMode === 'minimum'
+                                    ? '#fde047'
+                                    : '#6ee7b7'
+                              }}
+                            >
+                              {effectiveVersionPolicy.versionMode === 'strict'
+                                ? `🔒 STRICT v${effectiveAppVersion}+ (OLDER BLOCKED)`
+                                : effectiveVersionPolicy.versionMode === 'minimum'
+                                ? `🟡 MIN v${effectiveVersionPolicy.minVersion}+ (LATEST v${effectiveAppVersion})`
+                                : `🟢 OPTIONAL (NO VERSION BLOCK • LATEST v${effectiveAppVersion})`}
+                            </span>
+                          </div>
+                          <span style={{ fontSize: '11px', color: '#94a3b8' }}>
+                            Update version here → older builds stop connecting automatically (~120s edge / instant RPC)
+                          </span>
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(170px, 100%), 1fr))', gap: '10px', alignItems: 'end' }}>
+                          <div>
+                            <label htmlFor="connect-version-active" style={styles.formLabel}>ACTIVE VERSION</label>
+                            <input
+                              id="connect-version-active"
+                              type="text"
+                              value={connectDraftVersion}
+                              onChange={(e) => setConnectDraftVersion(e.target.value)}
+                              placeholder="1.0.0"
+                              className="sg-mono-num"
+                              style={{ ...styles.keyInput, width: '100%', fontFamily: 'var(--mono-font)', color: '#05df72', fontWeight: 700 }}
+                            />
+                          </div>
+
+                          <div>
+                            <label htmlFor="connect-version-rule" style={styles.formLabel}>ENFORCEMENT RULE</label>
+                            <select
+                              id="connect-version-rule"
+                              value={connectDraftMode}
+                              onChange={(e) => setConnectDraftMode(e.target.value as KeyAuthVersionMode)}
+                              style={{ ...styles.selectInput, width: '100%' }}
+                            >
+                              <option value="strict">🔒 Strict (vLatest+ Required, Block Old)</option>
+                              <option value="minimum">🟡 Minimum (vMin+ Required)</option>
+                              <option value="optional">🟢 Optional (No Version Block)</option>
+                            </select>
+                          </div>
+
+                          {connectDraftMode === 'minimum' && (
+                            <div>
+                              <label htmlFor="connect-version-min" style={styles.formLabel}>MIN ALLOWED VERSION</label>
+                              <input
+                                id="connect-version-min"
+                                type="text"
+                                value={connectDraftMinVersion}
+                                onChange={(e) => setConnectDraftMinVersion(e.target.value)}
+                                placeholder="1.0.0"
+                                className="sg-mono-num"
+                                style={{ ...styles.keyInput, width: '100%', fontFamily: 'var(--mono-font)' }}
+                              />
+                            </div>
+                          )}
+
+                          <div>
+                            <label htmlFor="connect-version-download-url" style={styles.formLabel}>UPDATE DOWNLOAD URL (OPTIONAL)</label>
+                            <input
+                              id="connect-version-download-url"
+                              type="url"
+                              value={connectDraftDownloadUrl}
+                              onChange={(e) => setConnectDraftDownloadUrl(e.target.value)}
+                              placeholder="https://greenvest.shop/download"
+                              style={{ ...styles.keyInput, width: '100%' }}
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handleSaveConnectAppVersion}
+                            disabled={connectVersionSaving}
+                            className="sg-cta-glow"
+                            style={{
+                              ...styles.submitBtn,
+                              marginTop: 0,
+                              padding: '10px 16px',
+                              fontWeight: 800,
+                              opacity: connectVersionSaving ? 0.6 : 1,
+                              cursor: connectVersionSaving ? 'not-allowed' : 'pointer',
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
+                            {connectVersionSaving ? 'Publishing...' : `🚀 Update to v${connectDraftVersion.trim() || '1.0.0'}`}
+                          </button>
+                          {connectConflictPending && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const liveRow = findRegisteredAppEntry(registeredApps, connectSelectedApp)
+                                const liveEff = resolveEffectiveAppVersionPolicy(liveRow, committedSecurityPolicy)
+                                const liveDl = String(liveRow?.download_url || '').trim()
+                                const liveExplicit = Boolean(liveRow?.version_mode) || typeof liveRow?.force_update === 'boolean'
+                                connectBaselineRef.current = {
+                                  app: liveRow?.name || effectiveConnectAppName,
+                                  version: liveEff.version,
+                                  minVersion: liveEff.minVersion,
+                                  versionMode: liveEff.versionMode,
+                                  snapshotMode: liveRow && isCanonicalFreeFireAppRow(liveRow) && !liveExplicit ? 'inherit' : liveEff.versionMode,
+                                  downloadUrl: liveDl
+                                }
+                                setConnectDraftVersion(liveEff.version)
+                                setConnectDraftMinVersion(liveEff.minVersion)
+                                setConnectDraftMode(liveEff.versionMode)
+                                setConnectDraftDownloadUrl(liveDl)
+                                setConnectConflictPending(false)
+                                showToast(`↩️ Reloaded live v${liveEff.version} (${liveEff.versionMode.toUpperCase()}) settings.`)
+                              }}
+                              style={{
+                                ...styles.chipBtn,
+                                padding: '9px 12px',
+                                fontSize: '11.5px',
+                                fontWeight: 700,
+                                color: '#fde68a',
+                                borderColor: 'rgba(245, 158, 11, 0.45)',
+                                background: 'rgba(245, 158, 11, 0.12)',
+                                whiteSpace: 'nowrap'
+                              }}
+                            >
+                              ↩️ Discard Draft
+                            </button>
+                          )}
+                        </div>
+
+                        {pendingPolicyMirrorRetry && (
+                          <div
+                            style={{
+                              marginTop: '12px',
+                              padding: '10px 14px',
+                              borderRadius: '10px',
+                              background: 'rgba(245, 158, 11, 0.12)',
+                              border: '1px solid rgba(245, 158, 11, 0.4)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              flexWrap: 'wrap',
+                              gap: '10px'
+                            }}
+                          >
+                            <div style={{ fontSize: '11.5px', color: '#fde68a', fontWeight: 600, flex: 1, minWidth: '200px' }}>
+                              {pendingPolicyMirrorRetry.failedGlobalBaseline
+                                ? `Saved Free Fire MAX v${pendingPolicyMirrorRetry.version}, but Global Security Policy mirror needs confirmation (${pendingPolicyMirrorRetry.error}).`
+                                : `Saved Free Fire MAX v${pendingPolicyMirrorRetry.version}, but Global Security Policy baseline could not be verified (${pendingPolicyMirrorRetry.error}).`}
+                            </div>
+                            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                              <button
+                                type="button"
+                                disabled={editAppLoading}
+                                onClick={() => handleRetryGlobalPolicyMirror(false)}
+                                style={{
+                                  ...styles.chipBtn,
+                                  padding: '7px 14px',
+                                  background: 'rgba(245, 158, 11, 0.22)',
+                                  border: '1px solid rgba(245, 158, 11, 0.5)',
+                                  color: '#fbbf24',
+                                  fontWeight: 800,
+                                  fontSize: '11px',
+                                  cursor: editAppLoading ? 'not-allowed' : 'pointer'
+                                }}
+                              >
+                                {editAppLoading
+                                  ? 'SYNCING MIRROR...'
+                                  : pendingPolicyMirrorRetry.failedGlobalBaseline
+                                    ? 'CONFIRM & MIRROR TO GLOBAL POLICY'
+                                    : 'REVIEW GLOBAL POLICY & RECONCILE'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={editAppLoading}
+                                onClick={() => {
+                                  setPendingPolicyMirrorRetry(null)
+                                }}
+                                style={{
+                                  ...styles.chipBtn,
+                                  padding: '7px 10px',
+                                  fontSize: '11px',
+                                  color: '#cbd5e1'
+                                }}
+                                title="Dismiss pending global mirror sync"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Live Credentials, Enforcement Strip, Drop-in SDKs & Sandbox (Only after Save & Activate) */}
+                    {isRegisteringConnectApp ? (
+                      <div
+                        className="sg-card-box sg-spotlight-card"
+                        style={{
+                          marginTop: '18px',
+                          padding: '22px',
+                          borderRadius: '14px',
+                          border: '1px dashed var(--accent-rim)',
+                          background: 'rgba(5, 3, 11, 0.72)',
+                          textAlign: 'center',
+                          color: '#cbd5e1',
+                          fontSize: '13px',
+                          lineHeight: '1.6'
+                        }}
+                      >
+                        🔐 Enter your application name, initial version (e.g. <code>1.0.0</code>), and gate mode above, then click <strong>💾 Save &amp; Activate</strong> to generate its live App Secret, SDK code snippets, and Edge Test Sandbox.
+                      </div>
+                    ) : (
+                      <>
                     {/* 4 Credential Mini Cards */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px', marginTop: '16px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(205px, 100%), 1fr))', gap: '12px', marginTop: '16px' }}>
                       {/* Name */}
-                      <div style={{ background: 'rgba(7, 9, 14, 0.85)', padding: '12px 14px', borderRadius: '8px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
+                      <div style={{ background: 'rgba(5, 3, 11, 0.78)', padding: '12px 14px', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.1)', borderTop: '1px solid rgba(255, 255, 255, 0.18)', boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)' }}>
                         <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 800, textTransform: 'uppercase' }}>
                           APPLICATION NAME (<code>name</code>)
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' }}>
-                          <span style={{ fontFamily: 'monospace', fontSize: '13px', color: '#05df72', fontWeight: 700 }}>
+                          <span className="sg-mono-num" style={{ fontFamily: 'var(--mono-font)', fontSize: '13px', color: '#05df72', fontWeight: 700 }}>
                             "{effectiveConnectAppName}"
                           </span>
                           <button
@@ -10680,7 +11828,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                       </div>
 
                       {/* Owner ID */}
-                      <div style={{ background: 'rgba(5, 3, 11, 0.78)', padding: '12px 14px', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.09)' }}>
+                      <div style={{ background: 'rgba(5, 3, 11, 0.78)', padding: '12px 14px', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.1)', borderTop: '1px solid rgba(255, 255, 255, 0.18)', boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)' }}>
                         <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 800, textTransform: 'uppercase' }}>
                           OWNER ID (<code>ownerid</code>)
                         </div>
@@ -10701,7 +11849,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                       </div>
 
                       {/* App Secret */}
-                      <div style={{ background: 'rgba(5, 3, 11, 0.78)', padding: '12px 14px', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.09)' }}>
+                      <div style={{ background: 'rgba(5, 3, 11, 0.78)', padding: '12px 14px', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.1)', borderTop: '1px solid rgba(255, 255, 255, 0.18)', boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)' }}>
                         <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 800, textTransform: 'uppercase' }}>
                           APP SECRET (<code>secret</code>)
                         </div>
@@ -10722,12 +11870,12 @@ curl -X POST "https://greenvest.shop/connect" \\
                       </div>
 
                       {/* Version & Gateway */}
-                      <div style={{ background: 'rgba(5, 3, 11, 0.78)', padding: '12px 14px', borderRadius: '10px', border: '1px solid rgba(255, 255, 255, 0.09)' }}>
+                      <div style={{ background: 'rgba(5, 3, 11, 0.78)', padding: '12px 14px', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.1)', borderTop: '1px solid rgba(255, 255, 255, 0.18)', boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)' }}>
                         <div style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 800, textTransform: 'uppercase' }}>
                           VERSION &amp; GATEWAY
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px' }}>
-                          <span style={{ fontFamily: 'monospace', fontSize: '12px', color: '#cbd5e1' }}>
+                          <span className="sg-mono-num" style={{ fontFamily: 'var(--mono-font)', fontSize: '12px', color: '#cbd5e1' }}>
                             v{effectiveAppVersion} ({effectiveVersionPolicy.versionMode}) · greenvest.shop
                           </span>
                           <button
@@ -10744,7 +11892,22 @@ curl -X POST "https://greenvest.shop/connect" \\
                     </div>
 
                     {/* Quick Copy KeyAuth::Api(...) One-Liner Box */}
-                    <div style={{ marginTop: '16px', background: '#04060a', border: '1px solid rgba(5, 223, 114, 0.3)', borderRadius: '10px', padding: '12px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+                    <div
+                      className="sg-card-box"
+                      style={{
+                        marginTop: '16px',
+                        background: 'rgba(5, 3, 11, 0.88)',
+                        border: '1px solid rgba(5, 223, 114, 0.34)',
+                        borderTop: '1px solid rgba(5, 223, 114, 0.5)',
+                        borderRadius: '12px',
+                        padding: '12px 16px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: '12px'
+                      }}
+                    >
                       <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
                         <span style={{ fontSize: '14px' }}>⚡</span>
                         <code style={{ fontFamily: 'Consolas, monospace', fontSize: '12.5px', color: '#05df72', wordBreak: 'break-all' }}>
@@ -10770,52 +11933,36 @@ curl -X POST "https://greenvest.shop/connect" \\
                         📋 Copy KeyAuth::Api(...) Block
                       </button>
                     </div>
+                      </>
+                    )}
                   </div>
 
-                  {/* 2. Visual "Why Custom is Different" Comparison Explainer Banner */}
-                  <div className="sg-dual-grid" style={{ marginBottom: '24px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '16px' }}>
-                    {/* Free Fire MAX Card */}
-                    <div style={{
-                      padding: '16px 20px',
-                      borderRadius: '12px',
-                      background: effectiveConnectAppName.toLowerCase() === 'free fire max' ? 'rgba(5, 223, 114, 0.08)' : 'rgba(15, 23, 42, 0.6)',
-                      border: effectiveConnectAppName.toLowerCase() === 'free fire max' ? '1px solid rgba(5, 223, 114, 0.4)' : '1px solid rgba(255, 255, 255, 0.08)'
-                    }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-                        <div style={{ fontSize: '14px', fontWeight: 800, color: '#05df72', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          🎮 Free Fire MAX (Built-in App)
-                        </div>
-                        <span style={{ fontSize: '10.5px', background: 'rgba(5, 223, 114, 0.15)', color: '#05df72', padding: '2px 8px', borderRadius: '4px', fontWeight: 700 }}>
-                          DEFAULT KEYAUTH PRESET
-                        </span>
-                      </div>
-                      <div style={{ fontSize: '12px', color: '#94a3b8', lineHeight: '1.6' }}>
-                        • <strong>KeyAuth Licensing:</strong> HWID device lock, expiration timer, instant pause/resume.<br />
-                        • <strong>Legacy Client Compatibility:</strong> Supports existing APK / native daemon builds seamlessly alongside Connect Secret validation.<br />
-                        • <strong>Strict Isolation:</strong> Keys minted for Free Fire MAX cannot be used on other registered custom applications.
-                      </div>
-                    </div>
-
-                    {/* Custom Application Card */}
-                    <div className="sg-card-box sg-spotlight-card" style={{
-                      padding: '16px 20px',
+                  {!isRegisteringConnectApp && (
+                    <>
+                  {/* 2. Sleek Active Enforcement Strip (Replaces old legacy banner) */}
+                  <div
+                    className="sg-card-box sg-spotlight-card"
+                    style={{
+                      marginBottom: '22px',
+                      padding: '12px 16px',
                       borderRadius: '14px',
-                      background: effectiveConnectAppName.toLowerCase() !== 'free fire max' ? 'var(--accent-soft)' : 'var(--glass-bg)',
-                      border: effectiveConnectAppName.toLowerCase() !== 'free fire max' ? '1px solid var(--accent-rim)' : '1px solid rgba(255, 255, 255, 0.1)'
-                    }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
-                        <div style={{ fontSize: '14px', fontWeight: 800, color: 'var(--accent-bright)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          ⚙️ Custom Application Mode ({effectiveConnectAppName})
-                        </div>
-                        <span style={{ fontSize: '10.5px', background: 'var(--accent-soft)', border: '1px solid var(--accent-rim)', color: 'var(--accent-bright)', padding: '2px 8px', borderRadius: '6px', fontWeight: 700 }}>
-                          PURE KEYAUTH ONLY
-                        </span>
-                      </div>
-                      <div style={{ fontSize: '12px', color: '#94a3b8', lineHeight: '1.6' }}>
-                        • <strong>Pure KeyAuth Licensing:</strong> Device HWID lock, expiration check, instant pause/resume from dashboard.<br />
-                        • <strong>Required App Secret:</strong> Enforces both <code>app</code> and per-app <code>secret</code> on Edge Gateway &amp; RPC.<br />
-                        • <strong>Strict App Isolation:</strong> Keys generated for <em>{effectiveConnectAppName}</em> will fail if used in Free Fire MAX or any other app!
-                      </div>
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: '10px'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '12px', color: '#cbd5e1' }}>
+                      <span style={{ ...styles.cyanMiniBadge, marginLeft: 0 }}>
+                        🔐 Strict Secret + App Isolation ({effectiveConnectAppName})
+                      </span>
+                      <span style={{ ...styles.cyanMiniBadge, marginLeft: 0, background: 'rgba(5, 223, 114, 0.12)', borderColor: 'rgba(5, 223, 114, 0.35)', color: '#05df72' }}>
+                        ⚡ 0-DB Edge Version Check
+                      </span>
+                      <span style={{ fontSize: '11.5px', color: '#94a3b8' }}>
+                        Keys are scoped per app and every build must match active version rules.
+                      </span>
                     </div>
                   </div>
 
@@ -10991,9 +12138,10 @@ curl -X POST "https://greenvest.shop/connect" \\
 
                           {/* Key Input */}
                           <div style={styles.formGroup}>
-                            <label style={styles.formLabel}>LICENSE KEY TO TEST</label>
+                            <label htmlFor="connect-sandbox-key" style={styles.formLabel}>LICENSE KEY TO TEST</label>
                             <div style={{ display: 'flex', gap: '8px' }}>
                               <input
+                                id="connect-sandbox-key"
                                 type="text"
                                 value={testConnectKey}
                                 onChange={(e) => setTestConnectKey(e.target.value.toUpperCase())}
@@ -11021,10 +12169,11 @@ curl -X POST "https://greenvest.shop/connect" \\
                           </div>
 
                           {/* HWID & Client Version Inputs */}
-                          <div className="sg-form-grid-2col" style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '10px' }}>
+                          <div className="sg-form-grid-2col" style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: '10px' }}>
                             <div style={styles.formGroup}>
-                              <label style={styles.formLabel}>DEVICE HARDWARE ID (HWID / SERIAL)</label>
+                              <label htmlFor="connect-sandbox-hwid" style={styles.formLabel}>DEVICE HARDWARE ID (HWID / SERIAL)</label>
                               <input
+                                id="connect-sandbox-hwid"
                                 type="text"
                                 value={testConnectHwid}
                                 onChange={(e) => setTestConnectHwid(e.target.value)}
@@ -11033,12 +12182,67 @@ curl -X POST "https://greenvest.shop/connect" \\
                               />
                             </div>
                             <div style={styles.formGroup}>
-                              <label style={styles.formLabel}>CLIENT VERSION (OPTIONAL)</label>
+                              {(() => {
+                                const rejectThreshold = effectiveVersionPolicy.forceUpdate
+                                  ? effectiveVersionPolicy.enforcedVersion
+                                  : effectiveAppVersion
+                                const sampleOld = computeOlderSemVerSample(rejectThreshold)
+                                return (
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', marginBottom: '6px', flexWrap: 'wrap' }}>
+                                    <label htmlFor="connect-sandbox-version" style={{ ...styles.formLabel, marginBottom: 0 }}>
+                                      CLIENT VERSION {effectiveVersionPolicy.forceUpdate ? '*' : '(OPTIONAL)'}
+                                    </label>
+                                    <div style={{ display: 'flex', gap: '4px' }}>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          testConnectIsAutoRef.current = true
+                                          setTestConnectVersion(effectiveAppVersion)
+                                        }}
+                                        style={{ ...styles.chipBtn, padding: '2px 7px', minHeight: '22px', fontSize: '10px', color: '#05df72', borderColor: 'rgba(5, 223, 114, 0.35)' }}
+                                      >
+                                        v{effectiveAppVersion}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={!sampleOld}
+                                        onClick={() => {
+                                          if (sampleOld) {
+                                            testConnectIsAutoRef.current = false
+                                            setTestConnectVersion(sampleOld)
+                                          }
+                                        }}
+                                        title={
+                                          sampleOld
+                                            ? `Set v${sampleOld} (below active threshold v${rejectThreshold})`
+                                            : `No lower numeric version exists below v${rejectThreshold}`
+                                        }
+                                        style={{
+                                          ...styles.chipBtn,
+                                          padding: '2px 7px',
+                                          minHeight: '22px',
+                                          fontSize: '10px',
+                                          color: sampleOld ? '#fca5a5' : '#64748b',
+                                          borderColor: sampleOld ? 'rgba(239, 68, 68, 0.35)' : 'rgba(100, 116, 139, 0.25)',
+                                          opacity: sampleOld ? 1 : 0.55,
+                                          cursor: sampleOld ? 'pointer' : 'not-allowed'
+                                        }}
+                                      >
+                                        {sampleOld ? `Test Old (v${sampleOld})` : 'No Lower Ver'}
+                                      </button>
+                                    </div>
+                                  </div>
+                                )
+                              })()}
                               <input
+                                id="connect-sandbox-version"
                                 type="text"
                                 value={testConnectVersion}
-                                onChange={(e) => setTestConnectVersion(e.target.value)}
-                                placeholder={`e.g. ${effectiveAppVersion}`}
+                                onChange={(e) => {
+                                  testConnectIsAutoRef.current = false
+                                  setTestConnectVersion(e.target.value)
+                                }}
+                                placeholder={effectiveAppVersion}
                                 style={styles.keyInput}
                               />
                             </div>
@@ -11113,8 +12317,23 @@ curl -X POST "https://greenvest.shop/connect" \\
                         <div style={{ color: '#94a3b8', lineHeight: '1.7' }}>
                           • <strong>Gateway URL:</strong> <code>https://greenvest.shop/connect</code> (Cloudflare Edge Proxy)<br />
                           • <strong>Required Header:</strong> <code>Content-Type: application/json</code><br />
-                          • <strong>Required Fields:</strong> <code>{`{"user_key": "...", "serial": "...", "app": "${effectiveConnectAppName}", "secret": "${currentSecret.substring(0, 12)}..."}`}</code><br />
-                          • <strong>Strict App + Secret Lock:</strong> Both <code>app</code> and <code>secret</code> must match; blank <code>app</code> or wrong secret is rejected.<br />
+                          • <strong>Required Fields:</strong>{' '}
+                          <code>
+                            {effectiveVersionPolicy.versionMode === 'optional'
+                              ? `{"user_key": "...", "serial": "...", "app": "${effectiveConnectAppName}", "secret": "${currentSecret.substring(0, 12)}..."}`
+                              : `{"user_key": "...", "serial": "...", "app": "${effectiveConnectAppName}", "secret": "${currentSecret.substring(0, 12)}...", "version": "${effectiveAppVersion}"}`}
+                          </code>
+                          {effectiveVersionPolicy.versionMode === 'optional' && (
+                            <> (optional <code>"version": "{effectiveAppVersion}"</code>)</>
+                          )}
+                          <br />
+                          • <strong>Version Threshold:</strong>{' '}
+                          {effectiveVersionPolicy.versionMode === 'strict'
+                            ? `Strict — requires v${effectiveAppVersion} or newer (older or missing versions are blocked).`
+                            : effectiveVersionPolicy.versionMode === 'minimum'
+                            ? `Minimum — requires v${effectiveVersionPolicy.minVersion} or newer (latest v${effectiveAppVersion}).`
+                            : `Optional — version is not required; older builds still connect with an optional update hint.`}
+                          <br />
                           • <strong>Response Fields:</strong><br />
                           &nbsp;&nbsp;&nbsp;&nbsp;<code>status</code> (boolean): Key authenticity, secret &amp; device match<br />
                           &nbsp;&nbsp;&nbsp;&nbsp;<code>is_paused</code> (boolean): Reseller pause status<br />
@@ -11125,6 +12344,8 @@ curl -X POST "https://greenvest.shop/connect" \\
                       </div>
                     </div>
                   </div>
+                    </>
+                  )}
                 </div>
               );
             })()}            {/* 12B. APP MANAGER (MULTI-APP ECOSYSTEM & PURE KEYAUTH) */}
@@ -11215,7 +12436,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                           const activeAppKeys = appKeys.filter(
                             (k) => !isLicenseEffectivelyPaused(k) && k.status === 'ACTIVE' && !isLicenseEffectivelyExpired(k)
                           ).length
-                          const appVerPolicy = resolveEffectiveAppVersionPolicy(app, securityPolicy)
+                          const appVerPolicy = resolveEffectiveAppVersionPolicy(app, committedSecurityPolicy)
                           const appCardKey = String(app.id || app.name)
                           const isFlipped = Boolean(flippedAppIds[appCardKey])
                           const appSecret = isOwner ? String(app?.secret || getAppSecret(app.name, registeredApps) || '').trim() : ''
@@ -11318,10 +12539,10 @@ curl -X POST "https://greenvest.shop/connect" \\
                                             fontVariantNumeric: 'tabular-nums'
                                           }}>
                                             {appVerPolicy.versionMode === 'strict'
-                                              ? `STRICT v${appVerPolicy.version}+`
+                                              ? `STRICT LOCK v${appVerPolicy.version}+`
                                               : appVerPolicy.versionMode === 'minimum'
                                                 ? `MIN v${appVerPolicy.minVersion}+`
-                                                : 'ALL VERSIONS'}
+                                                : 'OPTIONAL'}
                                           </span>
                                           <span style={{ fontSize: '11px', color: '#64748b', background: 'rgba(255, 255, 255, 0.03)', border: '1px solid rgba(255, 255, 255, 0.06)', padding: '2px 8px', borderRadius: '4px' }}>
                                             {app.platform || 'Android Mobile'}
@@ -11483,8 +12704,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        setPendingPolicyMirrorRetry(null)
-                                        applyEditorStateFromRow(app, securityPolicy)
+                                        applyEditorStateFromRow(app, committedSecurityPolicyRef.current)
                                       }}
                                       style={{
                                         padding: '6px 12px',
@@ -11804,8 +13024,9 @@ curl -X POST "https://greenvest.shop/connect" \\
 
                       <form onSubmit={handleAddNewApp} style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
                         <div style={styles.formGroup}>
-                          <label style={styles.formLabel}>APPLICATION / GAME NAME *</label>
+                          <label htmlFor="new-app-name" style={styles.formLabel}>APPLICATION / GAME NAME *</label>
                           <input
+                            id="new-app-name"
                             type="text"
                             value={newAppName}
                             onChange={(e) => setNewAppName(e.target.value)}
@@ -11816,8 +13037,9 @@ curl -X POST "https://greenvest.shop/connect" \\
                         </div>
 
                         <div style={styles.formGroup}>
-                          <label style={styles.formLabel}>PACKAGE IDENTIFIER (OPTIONAL)</label>
+                          <label htmlFor="new-app-package" style={styles.formLabel}>PACKAGE IDENTIFIER (OPTIONAL)</label>
                           <input
+                            id="new-app-package"
                             type="text"
                             value={newAppPackage}
                             onChange={(e) => setNewAppPackage(e.target.value)}
@@ -11826,9 +13048,38 @@ curl -X POST "https://greenvest.shop/connect" \\
                           />
                         </div>
 
+                        <div className="sg-form-grid-2col" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                          <div style={styles.formGroup}>
+                            <label htmlFor="new-app-version" style={styles.formLabel}>INITIAL VERSION *</label>
+                            <input
+                              id="new-app-version"
+                              type="text"
+                              value={newAppVersion}
+                              onChange={(e) => setNewAppVersion(e.target.value)}
+                              placeholder="1.0.0"
+                              className="sg-mono-num"
+                              style={{ ...styles.keyInput, fontFamily: 'var(--mono-font)', color: '#05df72', fontWeight: 700 }}
+                              required
+                            />
+                          </div>
+                          <div style={styles.formGroup}>
+                            <label htmlFor="new-app-version-mode" style={styles.formLabel}>VERSION POLICY</label>
+                            <select
+                              id="new-app-version-mode"
+                              value={newAppVersionMode}
+                              onChange={(e) => setNewAppVersionMode(e.target.value as 'strict' | 'optional')}
+                              style={styles.selectInput}
+                            >
+                              <option value="strict">🔒 Strict (vLatest+ Required, Block Old)</option>
+                              <option value="optional">🟢 Optional (Hint Only)</option>
+                            </select>
+                          </div>
+                        </div>
+
                         <div style={styles.formGroup}>
-                          <label style={styles.formLabel}>TARGET PLATFORM</label>
+                          <label htmlFor="new-app-platform" style={styles.formLabel}>TARGET PLATFORM</label>
                           <select
+                            id="new-app-platform"
                             value={newAppPlatform}
                             onChange={(e) => setNewAppPlatform(e.target.value)}
                             style={styles.selectInput}
@@ -11865,8 +13116,9 @@ curl -X POST "https://greenvest.shop/connect" \\
                         </div>
 
                         <div style={styles.formGroup}>
-                          <label style={styles.formLabel}>DESCRIPTION (OPTIONAL)</label>
+                          <label htmlFor="new-app-desc" style={styles.formLabel}>DESCRIPTION (OPTIONAL)</label>
                           <input
+                            id="new-app-desc"
                             type="text"
                             value={newAppDesc}
                             onChange={(e) => setNewAppDesc(e.target.value)}
@@ -11973,7 +13225,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                       null
                     const targetAppName = snippetAppRecord?.name || 'Free Fire MAX'
                     const targetSecret = getAppSecret(targetAppName, registeredApps)
-                    const targetAppVersion = resolveEffectiveAppVersionPolicy(snippetAppRecord, securityPolicy).version
+                    const targetAppVersion = resolveEffectiveAppVersionPolicy(snippetAppRecord, committedSecurityPolicy).version
                     const snippetMap: Record<'curl' | 'java' | 'cpp' | 'csharp' | 'python', string> = {
                       curl: `# Full KeyAuth Login
 curl -X POST https://greenvest.shop/connect \\
@@ -12017,21 +13269,26 @@ try (OutputStream os = conn.getOutputStream()) {
 }
 
 // Read response JSON
-BufferedReader br = new BufferedReader(new InputStreamReader(
-    conn.getResponseCode() >= 200 && conn.getResponseCode() < 300
-        ? conn.getInputStream() : conn.getErrorStream()
-));
-String res = br.readLine();
-JSONObject json = new JSONObject(res);
+int code = conn.getResponseCode();
+InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+StringBuilder sb = new StringBuilder();
+if (stream != null) {
+    try (BufferedReader br = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+        String line;
+        while ((line = br.readLine()) != null) sb.append(line);
+    }
+}
+JSONObject json = new JSONObject(sb.length() > 0 ? sb.toString() : "{}");
 JSONObject data = json.optJSONObject("data");
-if (json.optBoolean("success")) {
+boolean forceUpd = json.optBoolean("force_update", false) || (data != null && data.optBoolean("force_update", false));
+if (code >= 200 && code < 300 && (json.optBoolean("status", false) || json.optBoolean("success", false) || json.optBoolean("valid", false)) && !forceUpd) {
     String exp = data != null ? data.optString("EXP") : "";
     boolean optUpdate = data != null && data.optBoolean("update_required", false);
     // Access Granted! Valid until: exp (optional update flag: optUpdate)
 } else {
     String reason = json.optString("reason", "License Invalid");
     String downloadUrl = data != null ? data.optString("download_url", "") : "";
-    // Denied / Forced Update Required -> exit app or open downloadUrl
+    // Denied / Outdated Version -> exit app or open downloadUrl
 }`,
                       cpp: `// ==============================================================
 // C++ Native KeyAuth Verification for "${targetAppName}" (v${targetAppVersion})
@@ -12064,6 +13321,22 @@ using UnityEngine;
 using UnityEngine.Networking;
 using System.Collections;
 
+[System.Serializable] class KeyAuthData {
+    public string EXP;
+    public string download_url;
+    public bool update_required;
+    public bool force_update;
+}
+
+[System.Serializable] class KeyAuthRes {
+    public bool status;
+    public bool success;
+    public bool valid;
+    public bool force_update;
+    public string reason;
+    public KeyAuthData data;
+}
+
 IEnumerator VerifyLicense(string key, string hwid) {
     string jsonPayload = "{\\"user_key\\":\\"" + key + "\\",\\"serial\\":\\"" + hwid + "\\",\\"app\\":\\"${targetAppName}\\",\\"secret\\":\\"${targetSecret}\\",\\"version\\":\\"${targetAppVersion}\\"}";
     // For active sessions, poll {"mode":"version","app":"${targetAppName}","secret":"${targetSecret}","version":"${targetAppVersion}"} (0 DB calls!)
@@ -12076,7 +13349,12 @@ IEnumerator VerifyLicense(string key, string hwid) {
 
         yield return req.SendWebRequest();
         if (req.result == UnityWebRequest.Result.Success) {
-            Debug.Log("Response: " + req.downloadHandler.text);
+            KeyAuthRes res = JsonUtility.FromJson<KeyAuthRes>(req.downloadHandler.text);
+            bool forceUpd = res != null && (res.force_update || (res.data != null && res.data.force_update));
+            bool ok = res != null && (res.status || res.success || res.valid) && !forceUpd;
+            Debug.Log(ok ? "Access Granted (EXP: " + (res.data != null ? res.data.EXP : "") + ")" : "Blocked / Update Required: " + (res != null ? res.reason : req.downloadHandler.text));
+        } else {
+            Debug.LogError("Gateway Error: " + req.error);
         }
     }
 }`,
@@ -12092,11 +13370,13 @@ response = requests.post("https://greenvest.shop/connect", json={
 }, timeout=10)
 
 data = response.json()
-if data.get("status"):
-    print("License Valid! App:", data["data"]["app"], "Expires:", data["data"]["EXP"])
+data_obj = data.get("data") or {}
+force_upd = bool(data.get("force_update") or data_obj.get("force_update"))
+if response.ok and (data.get("status") or data.get("success") or data.get("valid")) and not force_upd:
+    print("License Valid! App:", data_obj.get("app", "${targetAppName}"), "Expires:", data_obj.get("EXP", data.get("expires_at", "")))
     # Poll {"mode": "version", "app": "${targetAppName}", "secret": "${targetSecret}", "version": "${targetAppVersion}"} to detect forced updates (0 DB calls!)
 else:
-    print("Blocked! Reason:", data.get("reason"), "Update URL:", data.get("data", {}).get("download_url", ""))`
+    print("Blocked! Reason:", data.get("reason"), "Update URL:", data_obj.get("download_url", ""))`
                     }
                     const activeSnippetCode = snippetMap[snippetLanguage]
 
@@ -12151,7 +13431,7 @@ else:
               const portalAppRecord = registeredApps.find(
                 (a) => String(a?.name || '').trim().toLowerCase() === String(targetLic?.game || 'Free Fire MAX').trim().toLowerCase()
               ) || null
-              const portalAppVersion = resolveEffectiveAppVersionPolicy(portalAppRecord, securityPolicy).version
+              const portalAppVersion = resolveEffectiveAppVersionPolicy(portalAppRecord, committedSecurityPolicy).version
 
               return (
                 <div className="sg-view-container" style={styles.viewContainer}>
@@ -12604,7 +13884,7 @@ else:
 
               {/* ── EDIT APP PROFILE & KILLSWITCH MODAL ─────────────────────────── */}
         {editingApp && (
-          <div className="sg-modal-overlay" style={styles.modalOverlay} onClick={() => !editAppLoading && (setEditingApp(null), setPendingPolicyMirrorRetry(null))}>
+          <div className="sg-modal-overlay" style={styles.modalOverlay} onClick={() => !editAppLoading && setEditingApp(null)}>
             <div
               className="sg-modal-card"
               style={{
@@ -12630,7 +13910,6 @@ else:
                   type="button"
                   onClick={() => {
                     setEditingApp(null)
-                    setPendingPolicyMirrorRetry(null)
                   }}
                   disabled={editAppLoading}
                   style={styles.modalCloseBtn}
@@ -12740,7 +14019,7 @@ else:
                 </div>
               </div>
 
-              {pendingPolicyMirrorRetry && (
+              {pendingPolicyMirrorRetry && isCanonicalFreeFireAppRow(editingApp) && (
                 <div
                   style={{
                     marginTop: '14px',
@@ -12758,94 +14037,40 @@ else:
                       ? `App settings saved (v${pendingPolicyMirrorRetry.version}, min v${pendingPolicyMirrorRetry.min_version}), but Global Security Policy mirror needs confirmation (${pendingPolicyMirrorRetry.error}). Confirming below will mirror only the version policy without overwriting concurrent app status changes.`
                       : `App settings saved, but Global Security Policy baseline could not be verified (${pendingPolicyMirrorRetry.error}). Click REVIEW GLOBAL POLICY & RECONCILE below to fetch and inspect the live global policy first.`}
                   </div>
-                  <button
-                    type="button"
-                    disabled={editAppLoading}
-                    onClick={async () => {
-                      if (editAppOpRef.current) return
-                      editAppOpRef.current = true
-                      setEditAppLoading(true)
-                      const opScope = getCurrentSessionScopeId()
-                      try {
-                        const retryRes = await retryFfMaxPolicyMirror(
-                          {
-                            version: pendingPolicyMirrorRetry.version,
-                            min_version: pendingPolicyMirrorRetry.min_version,
-                            version_mode: pendingPolicyMirrorRetry.version_mode,
-                            force_update: pendingPolicyMirrorRetry.force_update
-                          },
-                          pendingPolicyMirrorRetry.failedGlobalBaseline,
-                          opScope
-                        )
-                        commitRegisteredAppsFromWrite(retryRes.apps, retryRes.commitVersion, opScope)
-                        if (!isRegistrySessionActive(opScope)) return
-                        if (retryRes.committedPolicy) {
-                          const prevCommitted = committedSecurityPolicyRef.current
-                          committedSecurityPolicyRef.current = retryRes.committedPolicy
-                          setSecurityPolicy((prevDraft) =>
-                            mergePolicyPreservingUnsavedDrafts(prevDraft, retryRes.committedPolicy!, prevCommitted)
-                          )
-                        }
-                        if (!retryRes.success) {
-                          if (retryRes.staleAppChanged) {
-                            const refreshedRow = retryRes.apps.find(isCanonicalFreeFireAppRow)
-                            const effectivePolicy = retryRes.committedPolicy || getSovereignSecurityPolicy()
-                            if (refreshedRow) {
-                              applyEditorStateFromRow(refreshedRow, effectivePolicy)
-                            }
-                            setPendingPolicyMirrorRetry(null)
-                            showToast(`⚠️ ${retryRes.error}`)
-                          } else if (retryRes.stalePolicyChanged && retryRes.refreshedGlobalBaseline) {
-                            setPendingPolicyMirrorRetry((prev) =>
-                              prev
-                                ? {
-                                    ...prev,
-                                    failedGlobalBaseline: retryRes.refreshedGlobalBaseline,
-                                    error: retryRes.error || prev.error
-                                  }
-                                : prev
-                            )
-                            showToast(`⚠️ ${retryRes.error}`)
-                          } else {
-                            setPendingPolicyMirrorRetry((prev) =>
-                              prev ? { ...prev, error: retryRes.error || 'Mirror failed.' } : prev
-                            )
-                            showToast(`❌ ${retryRes.error || 'Failed to mirror Global Security Policy.'}`)
-                          }
-                          return
-                        }
-                        setUnfinishedGlobalMirrorPending(false)
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      disabled={editAppLoading}
+                      onClick={() => handleRetryGlobalPolicyMirror(true)}
+                      style={{
+                        alignSelf: 'flex-start',
+                        padding: '8px 14px',
+                        borderRadius: '8px',
+                        background: 'rgba(245, 158, 11, 0.2)',
+                        border: '1px solid rgba(245, 158, 11, 0.45)',
+                        color: '#fbbf24',
+                        fontWeight: 700,
+                        fontSize: '11.5px',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {editAppLoading
+                        ? 'SYNCING MIRROR...'
+                        : pendingPolicyMirrorRetry.failedGlobalBaseline
+                          ? 'CONFIRM & MIRROR TO GLOBAL POLICY'
+                          : 'REVIEW GLOBAL POLICY & RECONCILE'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={editAppLoading}
+                      onClick={() => {
                         setPendingPolicyMirrorRetry(null)
-                        setEditingApp(null)
-                        showToast('✅ Synced Global Security Policy mirror cleanly!')
-                      } catch (err: unknown) {
-                        if (isRegistrySessionActive(opScope)) {
-                          const msg = err instanceof Error ? err.message : 'Failed to mirror policy'
-                          showToast(`❌ ${msg}`)
-                        }
-                      } finally {
-                        editAppOpRef.current = false
-                        setEditAppLoading(false)
-                      }
-                    }}
-                    style={{
-                      alignSelf: 'flex-start',
-                      padding: '8px 14px',
-                      borderRadius: '8px',
-                      background: 'rgba(245, 158, 11, 0.2)',
-                      border: '1px solid rgba(245, 158, 11, 0.45)',
-                      color: '#fbbf24',
-                      fontWeight: 700,
-                      fontSize: '11.5px',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    {editAppLoading
-                      ? 'SYNCING MIRROR...'
-                      : pendingPolicyMirrorRetry.failedGlobalBaseline
-                        ? 'CONFIRM & MIRROR TO GLOBAL POLICY'
-                        : 'REVIEW GLOBAL POLICY & RECONCILE'}
-                  </button>
+                      }}
+                      style={styles.modalCancelBtn}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -12854,7 +14079,6 @@ else:
                   type="button"
                   onClick={() => {
                     setEditingApp(null)
-                    setPendingPolicyMirrorRetry(null)
                   }}
                   disabled={editAppLoading}
                   style={styles.modalCancelBtn}
@@ -12869,6 +14093,10 @@ else:
                     const targetAppKey = editingApp.id || editingApp.name
                     const targetAppName = editingApp.name
                     const cleanDl = editAppDownloadUrl.trim()
+                    if (cleanDl !== editInitialDownloadUrlRef.current && !isValidHttpDownloadUrl(cleanDl)) {
+                      showToast('❌ Invalid Download URL (must start with http:// or https://)')
+                      return
+                    }
                     const cleanAnn = editAppAnnouncement.trim()
                     if (editAppVersionMode === 'inherit') {
                       editAppOpRef.current = true
@@ -12902,12 +14130,12 @@ else:
                         )
                         commitRegisteredAppsFromWrite(updated, commitVersion, opScope)
                         if (!isRegistrySessionActive(opScope)) return
-                        const effectivePolicy = committedPolicy || getSovereignSecurityPolicy()
-                        const prevCommitted = committedSecurityPolicyRef.current
-                        committedSecurityPolicyRef.current = effectivePolicy
-                        setSecurityPolicy((prevDraft) =>
-                          mergePolicyPreservingUnsavedDrafts(prevDraft, effectivePolicy, prevCommitted)
-                        )
+                        const effectivePolicy = committedPolicy || committedSecurityPolicyRef.current
+                        if (committedPolicy) {
+                          commitSecurityPolicyFromWrite(effectivePolicy)
+                        } else {
+                          applyCommittedSecurityPolicy(effectivePolicy)
+                        }
                         if (versionConflict) {
                           const liveRow = updated.find(
                             (a) =>
@@ -12915,12 +14143,16 @@ else:
                               String(a?.name || '').toLowerCase() === String(targetAppName).toLowerCase()
                           )
                           if (liveRow) applyEditorStateFromRow(liveRow, effectivePolicy)
-                          setPendingPolicyMirrorRetry(null)
+                          if (isCanonicalFreeFireAppRow(editingApp)) {
+                            clearObsoletePendingRetry(liveRow, effectivePolicy)
+                          }
                           showToast(`⚠️ ${targetAppName} version settings were modified in another session. Refreshed latest settings; review before saving.`)
                           return
                         }
-                        setUnfinishedGlobalMirrorPending(false)
-                        setPendingPolicyMirrorRetry(null)
+                        if (isCanonicalFreeFireAppRow(editingApp)) {
+                          setUnfinishedGlobalMirrorPending(false)
+                          setPendingPolicyMirrorRetry(null)
+                        }
                         setEditingApp(null)
                         showToast(`✅ Updated ${targetAppName} settings (Inheriting Global Security Policy)!`)
                       } catch (err: unknown) {
@@ -12938,22 +14170,24 @@ else:
                     const cleanMin = editAppVersionMode === 'strict'
                       ? cleanVer
                       : (editAppMinVersion.trim() || cleanVer);
-                    if (!isComparableSemVer(cleanVer)) {
-                      showToast('❌ Invalid Latest Version format (use e.g. 1.2.0 or 2.5)');
-                      return;
-                    }
-                    if (!isComparableSemVer(cleanMin)) {
-                      showToast('❌ Invalid Min Allowed Version format (use e.g. 1.0.0 or 2.4)');
-                      return;
-                    }
-                    if (editAppVersionMode === 'minimum' && compareSemVer(cleanMin, cleanVer) > 0) {
-                      showToast('❌ Min Allowed Version cannot be higher than Latest Version');
-                      return;
-                    }
                     const versionPolicyEdited =
                       editAppVersionMode !== editInitialVersionModeRef.current ||
                       cleanVer !== editInitialVersionRef.current ||
                       (editAppVersionMode === 'minimum' && cleanMin !== editInitialMinVersionRef.current)
+                    if (versionPolicyEdited) {
+                      if (!isComparableSemVer(cleanVer)) {
+                        showToast('❌ Invalid Latest Version format (use e.g. 1.0.0 or 1.1.1)');
+                        return;
+                      }
+                      if (!isComparableSemVer(cleanMin)) {
+                        showToast('❌ Invalid Min Allowed Version format (use e.g. 1.0.0 or 1.1.1)');
+                        return;
+                      }
+                      if (editAppVersionMode === 'minimum' && compareSemVer(cleanMin, cleanVer) > 0) {
+                        showToast('❌ Min Allowed Version cannot be higher than Latest Version');
+                        return;
+                      }
+                    }
                     editAppOpRef.current = true
                     setEditAppLoading(true)
                     const opScope = getCurrentSessionScopeId()
@@ -12985,18 +14219,20 @@ else:
                       )
                       commitRegisteredAppsFromWrite(updated, commitVersion, opScope)
                       if (!isRegistrySessionActive(opScope)) return
-                      const effectivePolicy = committedPolicy || getSovereignSecurityPolicy()
-                      const prevCommitted = committedSecurityPolicyRef.current
-                      committedSecurityPolicyRef.current = effectivePolicy
-                      setSecurityPolicy((prevDraft) =>
-                        mergePolicyPreservingUnsavedDrafts(prevDraft, effectivePolicy, prevCommitted)
-                      )
+                      const effectivePolicy = committedPolicy || committedSecurityPolicyRef.current
+                      if (committedPolicy) {
+                        commitSecurityPolicyFromWrite(effectivePolicy)
+                      } else {
+                        applyCommittedSecurityPolicy(effectivePolicy)
+                      }
                       if (versionConflict) {
                         const liveRow =
                           findRegisteredAppEntry(updated, targetAppKey) ||
                           findRegisteredAppEntry(updated, targetAppName)
                         if (liveRow) applyEditorStateFromRow(liveRow, effectivePolicy)
-                        setPendingPolicyMirrorRetry(null)
+                        if (isCanonicalFreeFireAppRow(editingApp) && versionPolicyEdited) {
+                          clearObsoletePendingRetry(liveRow, effectivePolicy)
+                        }
                         showToast(`⚠️ ${targetAppName} version settings were modified in another session. Refreshed latest settings; review before saving.`)
                         return
                       }
@@ -13005,7 +14241,7 @@ else:
                           findRegisteredAppEntry(updated, targetAppKey) ||
                           findRegisteredAppEntry(updated, targetAppName)
                         if (savedRow) applyEditorStateFromRow(savedRow, effectivePolicy)
-                        setUnfinishedGlobalMirrorPending(true)
+                        setUnfinishedGlobalMirrorPending(false)
                         setPendingPolicyMirrorRetry({
                           version: cleanVer,
                           min_version: cleanMin,
@@ -13017,10 +14253,10 @@ else:
                         showToast(`⚠️ Saved ${targetAppName} config, but failed to mirror Global Security Policy. Use reconcile option below.`)
                         return
                       }
-                      if (versionPolicyEdited) {
+                      if (isCanonicalFreeFireAppRow(editingApp) && versionPolicyEdited) {
                         setUnfinishedGlobalMirrorPending(false)
+                        setPendingPolicyMirrorRetry(null)
                       }
-                      setPendingPolicyMirrorRetry(null)
                       setEditingApp(null)
                       showToast(`✅ Updated ${targetAppName} settings (${editAppVersionMode.toUpperCase()} v${cleanVer})!`)
                     } catch (err: unknown) {

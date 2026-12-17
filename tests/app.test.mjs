@@ -19,6 +19,7 @@ import {
   computeExtensionCost,
   isComparableSemVer,
   compareSemVer,
+  computeOlderSemVerSample,
   resolveEffectiveAppVersionPolicy,
   isCanonicalFreeFireApp,
   isUserAllowedForApp,
@@ -1315,6 +1316,43 @@ describe('Creator Account Lifecycle & Cascading Key Blocking', () => {
       isLicenseKeyActivelyPlaying({ ...baseActiveKey, creator_username: 'reseller_expired' }, now, accountsMap, { checkDeleted: true, autoPauseOnExpiry: true }),
       false
     )
+  })
+})
+
+describe('Strict v1.0.0+ Per-App Version Isolation (Free Fire MAX & Custom Apps)', () => {
+  test('Bumping Free Fire MAX or custom app to 1.1.1 in strict mode enforces exact lower-version rejection per app', () => {
+    const ffStrict = resolveEffectiveAppVersionPolicy(
+      { id: 'ff_max', name: 'Free Fire MAX', version: '1.1.1', min_version: '1.1.1', version_mode: 'strict', force_update: true },
+      { apk_force_update: true, apk_latest_version: '1.1.1', apk_min_version: '1.1.1' }
+    )
+    const customAppStrict = resolveEffectiveAppVersionPolicy(
+      { id: 'tool_x', name: 'Tool X', version: '1.0.0', min_version: '1.0.0', version_mode: 'strict', force_update: true },
+      { apk_force_update: true, apk_latest_version: '1.1.1', apk_min_version: '1.1.1' }
+    )
+
+    assert.equal(ffStrict.versionMode, 'strict')
+    assert.equal(ffStrict.enforcedVersion, '1.1.1')
+    assert.equal(compareSemVer('1.0.0', ffStrict.enforcedVersion) < 0, true)
+    assert.equal(compareSemVer('1.0', ffStrict.enforcedVersion) < 0, true)
+    assert.equal(compareSemVer('1.1.1', ffStrict.enforcedVersion) >= 0, true)
+
+    assert.equal(customAppStrict.version, '1.0.0')
+    assert.equal(customAppStrict.versionMode, 'strict')
+    assert.equal(customAppStrict.enforcedVersion, '1.0.0')
+    assert.equal(compareSemVer('1.0.0', customAppStrict.enforcedVersion) >= 0, true)
+    assert.equal(compareSemVer('0.9.0', customAppStrict.enforcedVersion) < 0, true)
+
+    assert.equal(computeOlderSemVerSample('1.1.1'), '1.1.0')
+    assert.equal(computeOlderSemVerSample('1.0.0'), '0.9.0')
+    assert.equal(computeOlderSemVerSample('0.5.0'), '0.4.9')
+    assert.equal(computeOlderSemVerSample('0.0.1'), '0.0.0')
+    assert.equal(computeOlderSemVerSample('0.0.0'), '0.0.0-0')
+    assert.equal(compareSemVer('0.0.0-0', '0.0.0') < 0, true)
+    assert.equal(computeOlderSemVerSample('0.0.0-alpha'), '0.0.0-0')
+    assert.equal(computeOlderSemVerSample('0.0.0-0'), null)
+    const bigLower = computeOlderSemVerSample('9007199254740992.0.0')
+    assert.equal(bigLower, '9007199254740991.9.0')
+    assert.equal(compareSemVer(bigLower, '9007199254740992.0.0') < 0, true)
   })
 })
 

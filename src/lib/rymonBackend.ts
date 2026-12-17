@@ -15,8 +15,10 @@ import {
   sanitizeLicensePrefix,
   computeExtensionCost,
   type KeyAuthVersionMode,
+  type KeyAuthFallbackPolicyFields,
   isComparableSemVer,
   compareSemVer,
+  computeOlderSemVerSample,
   deriveVersionModeFromForce,
   resolveEffectiveAppVersionPolicy,
   type RymonPermissionsMathShape,
@@ -51,8 +53,10 @@ export {
   sanitizeLicensePrefix,
   computeExtensionCost,
   type KeyAuthVersionMode,
+  type KeyAuthFallbackPolicyFields,
   isComparableSemVer,
   compareSemVer,
+  computeOlderSemVerSample,
   deriveVersionModeFromForce,
   resolveEffectiveAppVersionPolicy,
   type RymonPermissionsMathShape,
@@ -669,6 +673,156 @@ function areHwidsMatching(dbHwid?: string, reqHwid?: string): boolean {
     .some((part) => part === normReq)
 }
 
+function evaluateClientVersionGate(
+  matchedApp: RegisteredApp | undefined | null,
+  policy: SovereignSecurityPolicy | KeyAuthFallbackPolicyFields | undefined | null,
+  appName: string,
+  clientVersion: string
+):
+  | { ok: true }
+  | {
+      ok: false
+      updateRequired: boolean
+      forceUpdate: boolean
+      currentVersion: string
+      minVersion: string
+      downloadUrl: string
+      error: string
+    } {
+  const effectiveAppRow =
+    matchedApp ||
+    (isCanonicalFreeFireApp(appName)
+      ? ({ id: 'app_ff_max', name: 'Free Fire MAX' } as RegisteredApp)
+      : matchedApp)
+  const verPolicy = resolveEffectiveAppVersionPolicy(effectiveAppRow, policy)
+  if (!verPolicy.forceUpdate) {
+    return { ok: true }
+  }
+  const downloadUrl = String(effectiveAppRow?.download_url || '').trim()
+  if (!isComparableSemVer(verPolicy.enforcedVersion)) {
+    return {
+      ok: false,
+      updateRequired: false,
+      forceUpdate: false,
+      currentVersion: verPolicy.version,
+      minVersion: verPolicy.minVersion,
+      downloadUrl,
+      error: `Version enforcement configuration for "${appName}" is invalid. Contact administrator.`
+    }
+  }
+  const cleanVer = (clientVersion || '').trim()
+  if (!cleanVer || !isComparableSemVer(cleanVer)) {
+    return {
+      ok: false,
+      updateRequired: true,
+      forceUpdate: true,
+      currentVersion: verPolicy.version,
+      minVersion: verPolicy.minVersion,
+      downloadUrl,
+      error: `Update required: Client version parameter is required (latest: v${verPolicy.version}).`
+    }
+  }
+  if (compareSemVer(cleanVer, verPolicy.enforcedVersion) < 0) {
+    return {
+      ok: false,
+      updateRequired: true,
+      forceUpdate: true,
+      currentVersion: verPolicy.version,
+      minVersion: verPolicy.minVersion,
+      downloadUrl,
+      error: `Update required: Please install v${verPolicy.version} (current: v${cleanVer}).`
+    }
+  }
+  return { ok: true }
+}
+
+export async function preflightLegacyRpcVersionGate(
+  appName: string,
+  clientVersion: string,
+  fallbackApp?: RegisteredApp | null,
+  fallbackPolicy?: SovereignSecurityPolicy | null,
+  requireCloudBoot: boolean = false
+): Promise<
+  | { ok: true }
+  | {
+      ok: false
+      updateRequired: boolean
+      forceUpdate: boolean
+      currentVersion: string
+      minVersion: string
+      downloadUrl: string
+      error: string
+    }
+> {
+  const cleanApp = (appName || '').trim()
+  let apps = getLocalRegisteredApps()
+  let policy: SovereignSecurityPolicy | KeyAuthFallbackPolicyFields =
+    fallbackPolicy || getSovereignSecurityPolicy()
+  let authoritativeBootLoaded = false
+
+  if (supabase || requireCloudBoot) {
+    try {
+      let bootData: unknown = null
+      let bootErr: unknown = null
+      if (supabase) {
+        const res = await supabase.rpc('rpc_rymon_public_boot_config')
+        bootData = res.data
+        bootErr = res.error
+      } else {
+        const bootUrl = SOVEREIGN_CONNECT_CONFIG.endpoint_url.replace(
+          /\/rpc\/[^/]+$/,
+          '/rpc/rpc_rymon_public_boot_config'
+        )
+        const resp = await fetch(bootUrl, {
+          method: 'POST',
+          headers: {
+            'apikey': SOVEREIGN_CONNECT_CONFIG.anon_key,
+            'Authorization': `Bearer ${SOVEREIGN_CONNECT_CONFIG.anon_key}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({})
+        })
+        if (resp.ok) {
+          bootData = await resp.json()
+        } else {
+          bootErr = new Error(`HTTP ${resp.status}`)
+        }
+      }
+      if (!bootErr && bootData && typeof bootData === 'object') {
+        const bootObj = bootData as { apps?: unknown; policy?: unknown }
+        const bootPolicy = bootObj.policy as Record<string, unknown> | undefined
+        if (
+          Array.isArray(bootObj.apps) &&
+          bootPolicy &&
+          typeof bootPolicy === 'object' &&
+          typeof bootPolicy.apk_force_update === 'boolean'
+        ) {
+          apps = bootObj.apps as RegisteredApp[]
+          policy = bootObj.policy as KeyAuthFallbackPolicyFields
+          authoritativeBootLoaded = true
+        }
+      }
+    } catch {}
+    if (!authoritativeBootLoaded) {
+      return {
+        ok: false,
+        updateRequired: false,
+        forceUpdate: false,
+        currentVersion: '1.0.0',
+        minVersion: '1.0.0',
+        downloadUrl: '',
+        error: 'Unable to verify authoritative server version policy before legacy RPC fallback.'
+      }
+    }
+  }
+
+  const matchedApp = authoritativeBootLoaded
+    ? findRegisteredAppEntry(apps, cleanApp)
+    : findRegisteredAppEntry(apps, cleanApp) || fallbackApp || undefined
+  return evaluateClientVersionGate(matchedApp, policy, cleanApp, clientVersion)
+}
+
+// ============================================================================
 // 3. PER-KEY VERIFICATION & HWID BINDING (STREAMER LOGIN)
 // ============================================================================
 export async function verifyLicenseKey(
@@ -676,7 +830,8 @@ export async function verifyLicenseKey(
   hwidInput?: string,
   isWebConsole: boolean = true,
   appNameInput?: string,
-  appSecretInput?: string
+  appSecretInput?: string,
+  clientVersionInput?: string
 ): Promise<{
   valid: boolean
   key?: string
@@ -692,6 +847,9 @@ export async function verifyLicenseKey(
   createdAt?: string
   lastHeartbeat?: string
   isMaster?: boolean
+  updateRequired?: boolean
+  forceUpdate?: boolean
+  downloadUrl?: string
   error?: string
 }> {
   const cleanKey = keyInput.trim().toUpperCase()
@@ -768,6 +926,7 @@ export async function verifyLicenseKey(
   const effectiveHwid = hwidInput.trim()
   const effectiveApp = (appNameInput || '').trim()
   const effectiveSecret = (appSecretInput || '').trim()
+  const effectiveVersion = (clientVersionInput || '').trim()
 
   if (!effectiveApp) {
     return { valid: false, error: 'Application name (app) is required for hardware key verification.' }
@@ -779,12 +938,37 @@ export async function verifyLicenseKey(
   // A. Supabase RPC Verification
   if (supabase) {
     try {
-      const { data, error } = await callSupabaseRpc('rpc_rymon_verify_license', {
+      const baseRpcPayload = {
         p_license_key: cleanKey,
         p_hwid: effectiveHwid,
         p_game: effectiveApp,
         p_secret: effectiveSecret
+      }
+      let { data, error } = await callSupabaseRpc('rpc_rymon_verify_license', {
+        ...baseRpcPayload,
+        p_version: effectiveVersion
       })
+
+      // Backward-compatible retry only after enforcing active version policy when DB runs pre-migration 6-arg signature
+      if (
+        error &&
+        ((error as { code?: string }).code === 'PGRST202' ||
+          String(error.message || '').includes('Could not find the function'))
+      ) {
+        const versionGate = await preflightLegacyRpcVersionGate(effectiveApp, effectiveVersion)
+        if (!versionGate.ok) {
+          return {
+            valid: false,
+            updateRequired: versionGate.updateRequired,
+            forceUpdate: versionGate.forceUpdate,
+            downloadUrl: versionGate.downloadUrl || undefined,
+            error: versionGate.error
+          }
+        }
+        const retryRes = await callSupabaseRpc('rpc_rymon_verify_license', baseRpcPayload)
+        data = retryRes.data
+        error = retryRes.error
+      }
 
       if (!error && data) {
         if (data.valid) {
@@ -801,7 +985,13 @@ export async function verifyLicenseKey(
             isMaster: data.is_master
           }
         }
-        return { valid: false, error: data.error || 'License invalid' }
+        return {
+          valid: false,
+          updateRequired: Boolean(data.update_required),
+          forceUpdate: Boolean(data.force_update),
+          downloadUrl: data.download_url ? String(data.download_url) : undefined,
+          error: data.error || 'License invalid'
+        }
       }
       if (error) {
         return { valid: false, error: error.message || 'Verification service unavailable.' }
@@ -818,6 +1008,7 @@ export async function verifyLicenseKey(
       return { valid: false, error: 'License key has been revoked/banned by administrator.' }
     }
     const localApps = getLocalRegisteredApps()
+    const matchedAppRow = findRegisteredAppEntry(localApps, effectiveApp)
     const expectedSec = getAppSecret(effectiveApp, localApps)
     if (effectiveSecret !== expectedSec) {
       return { valid: false, error: `Invalid App Secret for "${effectiveApp}".` }
@@ -825,6 +1016,21 @@ export async function verifyLicenseKey(
     const licGame = (matched.game || 'Free Fire MAX').trim()
     if (!['UNIVERSAL', 'ALL', 'ANY', 'GLOBAL'].includes(licGame.toUpperCase()) && licGame.toLowerCase() !== effectiveApp.toLowerCase()) {
       return { valid: false, error: `App Mismatch! This key is only valid for "${licGame}", not "${effectiveApp}".` }
+    }
+    const verGate = evaluateClientVersionGate(
+      matchedAppRow,
+      getSovereignSecurityPolicy(),
+      effectiveApp,
+      effectiveVersion
+    )
+    if (!verGate.ok) {
+      return {
+        valid: false,
+        updateRequired: verGate.updateRequired,
+        forceUpdate: verGate.forceUpdate,
+        downloadUrl: verGate.downloadUrl || undefined,
+        error: verGate.error
+      }
     }
     if (isLicenseEffectivelyPaused(matched)) {
       return { valid: false, error: 'License key is paused by administrator.' }
@@ -2097,9 +2303,9 @@ export interface SovereignSecurityPolicy {
   auto_pause_keys_on_reseller_expiry?: boolean // default true
   admin_sub_renew_fee_30d: number // default 0 (₹0 or custom fee for Admin renewing a Reseller for 30D)
   admin_sub_renew_fee_60d: number // default 0 (₹0 or custom fee for Admin renewing a Reseller for 60D)
-  apk_latest_version: string // default '2.4'
-  apk_min_version: string // default '2.4'
-  apk_force_update: boolean // default false
+  apk_latest_version: string // default '1.0.0'
+  apk_min_version: string // default '1.0.0'
+  apk_force_update: boolean // default true
   apk_release_notes: string
   // Owner Multi-App & Reseller Generation Restrictions
   allow_reseller_custom_apps: boolean // default false (Resellers restricted to Free Fire MAX only)
@@ -2123,10 +2329,10 @@ const DEFAULT_SECURITY_POLICY: SovereignSecurityPolicy = {
   auto_pause_keys_on_reseller_expiry: true,
   admin_sub_renew_fee_30d: 0,
   admin_sub_renew_fee_60d: 0,
-  apk_latest_version: '2.4',
-  apk_min_version: '2.4',
-  apk_force_update: false,
-  apk_release_notes: 'v2.4 RYMON Sync: KeyAuth Hardware Binding & Live Heartbeat Engine',
+  apk_latest_version: '1.0.0',
+  apk_min_version: '1.0.0',
+  apk_force_update: true,
+  apk_release_notes: 'v1.0.0 Strict KeyAuth Connect Release',
   allow_reseller_custom_apps: false,
   allow_admin_custom_apps: true,
   reseller_max_devices_limit: 1,
@@ -2168,6 +2374,12 @@ export function getSovereignSecurityPolicy(): SovereignSecurityPolicy {
 
 function invalidateSecurityPolicyCache(): void {
   invalidateBackendCache(['security_policy:'])
+}
+
+let securityPolicyCommitVersion = 0
+
+export function getSecurityPolicyCommitVersion(): number {
+  return securityPolicyCommitVersion
 }
 
 export interface PolicyVersionBaseline {
@@ -2316,6 +2528,7 @@ export async function saveSovereignSecurityPolicy(
       if (!supabase) {
         notifyCrossTabConfigCommit('POLICY_COMMITTED')
       }
+      securityPolicyCommitVersion += 1
       invalidateSecurityPolicyCache()
       backendReadCache.set(`security_policy:${getSessionScopeKey()}`, {
         value: next,
@@ -2413,6 +2626,7 @@ export async function syncSecurityPolicyFromSupabase(force: boolean = false): Pr
     `security_policy:${getSessionScopeKey()}`,
     60000,
     async (canCommit) => {
+      const writeVerAtStart = securityPolicyCommitVersion
       if (supabase) {
         try {
           const { data } = await supabase
@@ -2420,7 +2634,7 @@ export async function syncSecurityPolicyFromSupabase(force: boolean = false): Pr
             .select('key, value')
             .in('key', ['sovereign_security_policy', 'paused_key_timestamps'])
 
-          if (Array.isArray(data) && canCommit()) {
+          if (Array.isArray(data) && canCommit() && securityPolicyCommitVersion === writeVerAtStart) {
             for (const row of data) {
               if (row.key === 'sovereign_security_policy' && row.value && typeof row.value === 'object') {
                 const merged = normalizeSecurityPolicy(row.value as Partial<SovereignSecurityPolicy>)
@@ -4991,7 +5205,8 @@ export const SOVEREIGN_CONNECT_CONFIG = {
     p_license_key: 'RYMON-FF-XXXX-XXXX',
     p_hwid: 'ANDROID-DEVICE-ID-9481',
     p_game: 'Free Fire MAX',
-    p_secret: 'ff_max_sec_7a8b9c1d2e3f405162738495a6b7c8d9e0f1'
+    p_secret: 'ff_max_sec_7a8b9c1d2e3f405162738495a6b7c8d9e0f1',
+    p_version: '1.0.0'
   }
 }
 
@@ -5055,8 +5270,8 @@ const DEFAULT_REGISTERED_APPS: RegisteredApp[] = [
     icon: '🔥',
     status: 'ACTIVE',
     secret: 'ff_max_sec_7a8b9c1d2e3f405162738495a6b7c8d9e0f1',
-    version: '2.5.0',
-    description: 'Universal RTDev Kernel Engine',
+    version: '1.0.0',
+    description: 'KeyAuth Strict Protected Application',
     created_at: '2026-10-11T00:00:00Z'
   }
 ]
@@ -5461,18 +5676,45 @@ export async function addRegisteredAppWithResult(newApp: {
   min_version?: string
   version_mode?: KeyAuthVersionMode
   force_update?: boolean
-}, expectedScopeOverride?: string): Promise<{ apps: RegisteredApp[]; commitVersion: number }> {
+}, expectedScopeOverride?: string): Promise<{
+  apps: RegisteredApp[]
+  commitVersion: number
+  app: RegisteredApp
+  alreadyExists: boolean
+}> {
   return withRegisteredAppsMutationLock(expectedScopeOverride, async (current, session) => {
     const cleanName = newApp.name.trim()
-    const exists = current.some((a) => (a?.name || '').toLowerCase() === cleanName.toLowerCase())
-    if (exists) {
-      return { apps: current, commitVersion: getRegisteredAppsCommitVersion() }
+    const isSameSession = getCurrentSessionIdentity().scopeId === session.scopeId
+    const existing = current.find((a) =>
+      isCanonicalFreeFireApp(cleanName)
+        ? isCanonicalFreeFireAppRow(a)
+        : (a?.name || '').toLowerCase() === cleanName.toLowerCase()
+    )
+    if (existing) {
+      const safeCurrent = isSameSession ? current : sanitizeAppsAsPublic(current)
+      const safeExisting = isSameSession ? existing : { ...existing, secret: '' }
+      return {
+        apps: safeCurrent,
+        commitVersion: getRegisteredAppsCommitVersion(),
+        app: safeExisting,
+        alreadyExists: true
+      }
     }
 
     const cleanVersion = (newApp.version || '').trim() || '1.0.0'
-    const cleanMinVersion = (newApp.min_version || '').trim() || cleanVersion
-    const versionMode: KeyAuthVersionMode = newApp.version_mode || (newApp.force_update ? 'strict' : 'optional')
+    const versionMode: KeyAuthVersionMode =
+      newApp.version_mode || (newApp.force_update === false ? 'optional' : 'strict')
     const forceUpdate = newApp.force_update ?? versionMode !== 'optional'
+    const cleanMinVersion =
+      versionMode === 'strict'
+        ? cleanVersion
+        : (newApp.min_version || '').trim() || cleanVersion
+    if (!isComparableSemVer(cleanVersion) || !isComparableSemVer(cleanMinVersion)) {
+      throw new Error('Invalid version format. Use numeric versions such as 1.0.0 or 1.1.1.')
+    }
+    if (versionMode === 'minimum' && compareSemVer(cleanMinVersion, cleanVersion) > 0) {
+      throw new Error('Min allowed version cannot exceed Latest version.')
+    }
 
     const generatedId = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '_') + '_' + Date.now().toString(36).substring(3, 7)
     const appToAdd: RegisteredApp = {
@@ -5495,8 +5737,14 @@ export async function addRegisteredAppWithResult(newApp: {
 
     const updated = [...current, appToAdd]
     await persistRegisteredAppsOrThrow(updated, session, 'Failed to register application in cloud. Please retry.')
-    const safeUpdated = getCurrentSessionIdentity().scopeId === session.scopeId ? updated : sanitizeAppsAsPublic(updated)
-    return { apps: safeUpdated, commitVersion: getRegisteredAppsCommitVersion() }
+    const sameAfter = getCurrentSessionIdentity().scopeId === session.scopeId
+    const safeUpdated = sameAfter ? updated : sanitizeAppsAsPublic(updated)
+    return {
+      apps: safeUpdated,
+      commitVersion: getRegisteredAppsCommitVersion(),
+      app: sameAfter ? appToAdd : { ...appToAdd, secret: '' },
+      alreadyExists: false
+    }
   })
 }
 
@@ -5525,11 +5773,16 @@ type RegisteredAppUpdatesShape = Omit<Partial<RegisteredApp>, 'min_version' | 'v
   min_version?: string | null
 }
 
-export interface ExpectedAppVersionSnapshot {
-  version: string
-  min_version: string
-  version_mode: KeyAuthVersionMode | 'inherit'
-}
+export type ExpectedAppVersionSnapshot =
+  | {
+      version: string
+      min_version: string
+      version_mode: KeyAuthVersionMode | 'inherit'
+      download_url?: string
+    }
+  | {
+      download_url: string
+    }
 
 async function updateRegisteredAppInLock(
   session: { token: string; scopeId: string; localUser: string },
@@ -5552,31 +5805,41 @@ async function updateRegisteredAppInLock(
   }
 
   if (expectedVersionSnapshot) {
-    const latestPolicyRes = await fetchLatestSecurityPolicyForWrite()
-    const isTargetFf = isCanonicalFreeFireAppRow(targetApp)
-    const hasExplicitTargetPolicy =
-      Boolean(targetApp.version_mode) || typeof targetApp.force_update === 'boolean'
-    if (!latestPolicyRes.ok && isTargetFf && !hasExplicitTargetPolicy) {
-      throw new Error(
-        latestPolicyRes.error ||
-          'Unable to verify latest server Security Policy before updating Free Fire MAX version settings.'
-      )
+    const checkVersionConflict = 'version' in expectedVersionSnapshot
+    let policyForConflict: SovereignSecurityPolicy | undefined
+    let versionMismatch = false
+
+    if (checkVersionConflict) {
+      const latestPolicyRes = await fetchLatestSecurityPolicyForWrite()
+      const isTargetFf = isCanonicalFreeFireAppRow(targetApp)
+      const hasExplicitTargetPolicy =
+        Boolean(targetApp.version_mode) || typeof targetApp.force_update === 'boolean'
+      if (!latestPolicyRes.ok && isTargetFf && !hasExplicitTargetPolicy) {
+        throw new Error(
+          latestPolicyRes.error ||
+            'Unable to verify latest server Security Policy before updating Free Fire MAX version settings.'
+        )
+      }
+      policyForConflict = latestPolicyRes.ok ? latestPolicyRes.policy : getSovereignSecurityPolicy()
+      const effTarget = resolveEffectiveAppVersionPolicy(targetApp, policyForConflict)
+      const liveMode: KeyAuthVersionMode | 'inherit' =
+        isTargetFf && !hasExplicitTargetPolicy ? 'inherit' : effTarget.versionMode
+      versionMismatch =
+        liveMode !== expectedVersionSnapshot.version_mode ||
+        effTarget.version !== expectedVersionSnapshot.version ||
+        effTarget.minVersion !== expectedVersionSnapshot.min_version
     }
-    const policyForCheck = latestPolicyRes.ok ? latestPolicyRes.policy : getSovereignSecurityPolicy()
-    const effTarget = resolveEffectiveAppVersionPolicy(targetApp, policyForCheck)
-    const liveMode: KeyAuthVersionMode | 'inherit' =
-      isTargetFf && !hasExplicitTargetPolicy ? 'inherit' : effTarget.versionMode
-    const conflictDetected =
-      liveMode !== expectedVersionSnapshot.version_mode ||
-      effTarget.version !== expectedVersionSnapshot.version ||
-      effTarget.minVersion !== expectedVersionSnapshot.min_version
-    if (conflictDetected) {
+
+    const downloadUrlMismatch =
+      expectedVersionSnapshot.download_url !== undefined &&
+      String(targetApp.download_url || '').trim() !== expectedVersionSnapshot.download_url
+    if (versionMismatch || downloadUrlMismatch) {
       const safeCurrent =
         getCurrentSessionIdentity().scopeId === session.scopeId ? current : sanitizeAppsAsPublic(current)
       return {
         apps: safeCurrent,
         commitVersion: getRegisteredAppsCommitVersion(),
-        committedPolicy: policyForCheck,
+        ...(policyForConflict ? { committedPolicy: policyForConflict } : {}),
         versionConflict: true
       }
     }
@@ -5598,16 +5861,15 @@ async function updateRegisteredAppInLock(
         return merged
       }
 
-      const hadExplicitPolicy = Boolean(a.version_mode) || typeof a.force_update === 'boolean'
       const touchesPolicyFields =
         'version_mode' in updates ||
         'force_update' in updates ||
         'min_version' in updates ||
         'version' in updates
 
-      // Preserve implicit inheritance (e.g. Free Fire MAX inheriting global Security Policy)
+      // Preserve existing version/policy fields (whether explicit, legacy, or implicit Free Fire inheritance)
       // when only status, download_url, or announcement changes.
-      if (!hadExplicitPolicy && !touchesPolicyFields) {
+      if (!touchesPolicyFields) {
         matchedUpdated = merged
         return merged
       }
@@ -5616,7 +5878,11 @@ async function updateRegisteredAppInLock(
       const nextMin = String(merged.min_version || '').trim() || nextVersion
       const rawMode = updates.version_mode ?? merged.version_mode
       let nextMode: KeyAuthVersionMode =
-        rawMode === 'optional' || rawMode === 'minimum' || rawMode === 'strict' ? rawMode : 'optional'
+        rawMode === 'optional' || rawMode === 'minimum' || rawMode === 'strict'
+          ? rawMode
+          : merged.force_update
+            ? deriveVersionModeFromForce(nextVersion, nextMin, true)
+            : 'optional'
       let nextForce = typeof merged.force_update === 'boolean' ? merged.force_update : nextMode !== 'optional'
 
       if ('version_mode' in updates && updates.version_mode) {
@@ -5670,8 +5936,8 @@ async function updateRegisteredAppInLock(
           failedGlobalBaseline = toPolicyVersionBaseline(latestPolicyRes.policy)
           const syncedPolicy = normalizeSecurityPolicy({
             ...latestPolicyRes.policy,
-            apk_latest_version: matchedUpdated.version || '2.5.0',
-            apk_min_version: matchedUpdated.min_version || matchedUpdated.version || '2.5.0',
+            apk_latest_version: matchedUpdated.version || '1.0.0',
+            apk_min_version: matchedUpdated.min_version || matchedUpdated.version || '1.0.0',
             apk_force_update: Boolean(matchedUpdated.force_update)
           })
           if (supabase) {
@@ -5700,6 +5966,7 @@ async function updateRegisteredAppInLock(
               if (!supabase) {
                 notifyCrossTabConfigCommit('POLICY_COMMITTED')
               }
+              securityPolicyCommitVersion += 1
               invalidateSecurityPolicyCache()
               backendReadCache.set(`security_policy:${getSessionScopeKey()}`, {
                 value: syncedPolicy,
@@ -5849,6 +6116,7 @@ export async function retryFfMaxPolicyMirror(
       if (!supabase) {
         notifyCrossTabConfigCommit('POLICY_COMMITTED')
       }
+      securityPolicyCommitVersion += 1
       invalidateSecurityPolicyCache()
       backendReadCache.set(`security_policy:${getSessionScopeKey()}`, {
         value: syncedPolicy,
