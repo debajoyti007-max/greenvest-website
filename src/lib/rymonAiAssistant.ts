@@ -456,7 +456,7 @@ function findMentionedUsername(lowerPrompt: string, ctx: AiContextSummary): stri
     if (known) return known.username
     return atMatch[1]
   }
-  const sorted = [...ctx.accounts].sort((a, b) => b.username.length - a.username.length)
+  const sorted = ctx.accounts.toSorted((a, b) => b.username.length - a.username.length)
   for (const acc of sorted) {
     const uname = acc.username.toLowerCase()
     if (!uname) continue

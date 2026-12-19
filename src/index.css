@@ -879,16 +879,29 @@ img { max-width: 100%; display: block; }
 }
 
 .sg-stat-grid > div {
+  --stagger-time: 0.02s;
   animation: sgStatCardPop 0.28s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   position: relative;
   font-variant-numeric: tabular-nums;
 }
-.sg-stat-grid > div:nth-child(1) { animation-delay: 0.02s; }
-.sg-stat-grid > div:nth-child(2) { animation-delay: 0.04s; }
-.sg-stat-grid > div:nth-child(3) { animation-delay: 0.06s; }
-.sg-stat-grid > div:nth-child(4) { animation-delay: 0.08s; }
-.sg-stat-grid > div:nth-child(5) { animation-delay: 0.1s; }
-.sg-stat-grid > div:nth-child(6) { animation-delay: 0.12s; }
+@supports (animation-delay: calc(sibling-index() * 0.1s)) {
+  .sg-stat-grid > div {
+    animation-delay: calc(sibling-index() * var(--stagger-time));
+  }
+}
+@supports not (animation-delay: calc(sibling-index() * 0.1s)) {
+  .sg-stat-grid > div:nth-child(1) { animation-delay: 0.02s; }
+  .sg-stat-grid > div:nth-child(2) { animation-delay: 0.04s; }
+  .sg-stat-grid > div:nth-child(3) { animation-delay: 0.06s; }
+  .sg-stat-grid > div:nth-child(4) { animation-delay: 0.08s; }
+  .sg-stat-grid > div:nth-child(5) { animation-delay: 0.1s; }
+  .sg-stat-grid > div:nth-child(6) { animation-delay: 0.12s; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sg-stat-grid > div {
+    animation: none;
+  }
+}
 
 @keyframes sgStatCardPop {
   0% {

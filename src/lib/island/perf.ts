@@ -23,7 +23,7 @@ export interface FrameRecorder {
 
 const summarize = (values: readonly number[]) => {
   if (values.length === 0) return { mean: 0, p95: 0, max: 0 };
-  const sorted = [...values].sort((a, b) => a - b);
+  const sorted = values.toSorted((a, b) => a - b);
   const mean = values.reduce((sum, v) => sum + v, 0) / values.length;
   const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0;
   const max = sorted[sorted.length - 1] ?? 0;

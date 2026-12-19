@@ -174,7 +174,7 @@ const startTurn = ({ previous, from, now, reduced, pace }: { previous: Turn | un
       : outgoing.map((glyph) => ({ ...glyph, since: 0 }));
   const opacityOf = (glyph: Fading) => glyph.pose.opacity * (1 - linear(glyph.since, [0, numberMotion.retarget]));
   const shown = [{ char: from, pose: incoming, since: 0 }, ...caught].filter((glyph) => opacityOf(glyph) > 0);
-  const faintest = [...shown].sort((a, b) => opacityOf(a) - opacityOf(b)).slice(0, Math.max(0, shown.length - maxRetained));
+  const faintest = shown.toSorted((a, b) => opacityOf(a) - opacityOf(b)).slice(0, Math.max(0, shown.length - maxRetained));
   return { at: now, motion: { kind: "retarget", from: shown.filter((glyph) => !faintest.includes(glyph)) } };
 };
 

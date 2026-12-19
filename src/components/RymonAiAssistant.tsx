@@ -505,6 +505,7 @@ export default function RymonAiAssistant({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
+                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
                 void submitPrompt()
               }
             }}
