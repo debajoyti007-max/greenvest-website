@@ -83,6 +83,7 @@ function parseOptionDisplay(opt: RymonSelectOption): {
   let text = opt.label.trim()
   let icon = opt.icon
   let badge = opt.badge
+  let sublabel = opt.sublabel
   const isAddAction = opt.value === '__CUSTOM__' || /^(\+|➕)\s*add\b/i.test(text)
 
   if (!icon) {
@@ -93,35 +94,68 @@ function parseOptionDisplay(opt: RymonSelectOption): {
     }
   }
 
+  // Strip leading placeholder dashes like "-- Choose Account --"
+  const placeholderMatch = text.match(/^--\s*(.*?)\s*--$/)
+  if (placeholderMatch?.[1]) {
+    text = placeholderMatch[1].trim()
+  }
+
   if (isAddAction) {
     return {
       icon: '+',
-      title: text.replace(/\.{3}$/, '').trim() || 'Add Custom App',
+      title: text.replace(/\.{3}$/, '').replace(/\/ Type New Custom Game/i, 'New App').trim() || 'Add New App',
       badge: badge || 'NEW',
-      sublabel: opt.sublabel || 'Register a new KeyAuth app',
+      sublabel: sublabel || 'Register an application',
       isAddAction: true,
     }
   }
 
-  if (!badge) {
-    const parenMatch = text.match(/^(.*?)\s*\(([^()]{1,28})\)\s*$/)
+  // Parse trailing "(meta • meta)" into clean title + sublabel + optional badge
+  if (!badge && !sublabel) {
+    const parenMatch = text.match(/^(.*?)\s*\(([^()]{1,64})\)\s*$/)
     if (parenMatch?.[1] && parenMatch?.[2]) {
       const candidateTitle = parenMatch[1].trim()
-      const candidateBadge = parenMatch[2].trim()
+      const inner = parenMatch[2].trim()
       if (candidateTitle.length >= 1) {
         text = candidateTitle
-        badge = candidateBadge
-          .replace(/^Primary KeyAuth App$/i, 'PRIMARY')
-          .replace(/^KeyAuth App$/i, 'KEYAUTH')
+        if (inner.includes('•')) {
+          const parts = inner.split('•').map((p) => p.trim()).filter(Boolean)
+          if (parts.length >= 2) {
+            badge = parts[0].length <= 16 ? parts[0].toUpperCase() : undefined
+            sublabel = parts.length > (badge ? 1 : 0) ? parts.slice(badge ? 1 : 0).join(' · ') : undefined
+          } else {
+            badge = inner
+          }
+        } else {
+          badge = inner
+            .replace(/^Primary KeyAuth App$/i, 'PRIMARY')
+            .replace(/^KeyAuth App$/i, 'APP')
+            .replace(/^Root Owner Only$/i, 'OWNER')
+        }
       }
     }
   }
 
+  // Clean inline " • " metadata when not already split
+  if (!sublabel && text.includes(' • ')) {
+    const [head, ...rest] = text.split(' • ').map((s) => s.trim()).filter(Boolean)
+    if (head && rest.length > 0) {
+      text = head
+      sublabel = rest.join(' · ')
+    }
+  }
+
+  // Strip noisy trailing stars or filler words from option labels
+  text = text.replace(/\s+★\s*CUSTOM(?:\s+APP\s+RATE)?/i, () => {
+    if (!badge) badge = 'CUSTOM'
+    return ''
+  }).trim()
+
   return {
     icon,
     title: text || opt.label,
-    badge,
-    sublabel: opt.sublabel,
+    badge: badge && badge.length <= 20 ? badge : undefined,
+    sublabel: sublabel || (badge && badge.length > 20 ? badge : undefined),
     isAddAction: false,
   }
 }
@@ -440,7 +474,14 @@ export default function RymonSelect({
                         }`}
                         aria-hidden="true"
                       >
-                        {disp.icon || (disp.isAddAction ? '+' : disp.title.charAt(0).toUpperCase())}
+                        {disp.isAddAction ? (
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+                            <line x1="12" y1="5" x2="12" y2="19" />
+                            <line x1="5" y1="12" x2="19" y2="12" />
+                          </svg>
+                        ) : (
+                          disp.icon || disp.title.replace(/^@/, '').charAt(0).toUpperCase()
+                        )}
                       </span>
 
                       <span className="sg-rselect-opt-body">

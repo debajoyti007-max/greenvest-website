@@ -6839,10 +6839,10 @@ export default function RymonConnect() {
                         }}
                       >
                         <div style={{ ...styles.quickActionIcon, color: '#f59e0b' }}>
-                          {isBulkPausing ? '⏳' : <IconPause />}
+                          <IconPause />
                         </div>
                         <div style={{ ...styles.quickActionTitle, color: '#f59e0b' }}>
-                          {isBulkPausing ? 'Freezing...' : 'Pause All Keys'}
+                          {isBulkPausing ? 'Pausing...' : 'Pause All Keys'}
                         </div>
                       </button>
                       <button
@@ -6856,7 +6856,7 @@ export default function RymonConnect() {
                         }}
                       >
                         <div style={{ ...styles.quickActionIcon, color: '#10b981' }}>
-                          {isBulkPausing ? '⏳' : <IconPlay />}
+                          <IconPlay />
                         </div>
                         <div style={{ ...styles.quickActionTitle, color: '#10b981' }}>
                           {isBulkPausing ? 'Resuming...' : 'Resume All Keys'}
@@ -6909,33 +6909,36 @@ export default function RymonConnect() {
                 {(isOwner || isAdmin) && (
                   <div style={styles.centerCardWrapper}>
                     <div className="sg-management-card" style={styles.managementCard}>
-                      <div style={styles.cardHeader}>
+                      <div style={{ ...styles.cardHeader, marginBottom: '4px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                          <div style={{ ...styles.actionIconCircle, background: 'rgba(5,223,114,0.15)', color: '#05df72' }}>
-                            <IconWallet size={18} color="#05df72" />
+                          <div style={{ ...styles.actionIconCircle, background: 'rgba(5,223,114,0.12)', color: '#05df72' }}>
+                            <IconWallet size={17} color="#05df72" />
                           </div>
                           <div>
-                            <h3 style={{ margin: 0, fontSize: '18px', color: '#f8fafc' }}>
-                              {isOwner ? 'Top Up Balance' : 'Transfer Balance'}
+                            <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#f8fafc' }}>
+                              {isOwner ? 'Adjust Wallet Balance' : 'Reseller Wallet Transfer'}
                             </h3>
+                            <div style={{ fontSize: '11.5px', color: '#8b9bb0', marginTop: '2px' }}>
+                              {isOwner ? 'Set or add credits directly.' : 'Deducts from your wallet balance.'}
+                            </div>
                           </div>
                         </div>
                       </div>
 
-                    <form onSubmit={handleTopUpSubmit} style={{ marginTop: '24px' }}>
+                    <form onSubmit={handleTopUpSubmit} style={{ marginTop: '20px' }}>
                       <div className="sg-form-grid-2col" style={styles.formGrid2Col}>
                         <div style={styles.formGroup}>
                           <label style={styles.formLabel}>
-                            {isOwner ? 'Select Admin or Reseller' : 'Select Your Downline Reseller'}{' '}
-                            <span style={{ color: '#ef4444' }}>*</span>
+                            {isOwner ? 'Account' : 'Reseller'}
                           </label>
                           <RymonSelect
                             value={topUpTargetUser}
                             onChange={(e) => setTopUpTargetUser(e.target.value)}
                             style={styles.selectInput}
+                            sheetTitle="Select Account"
                             required
                           >
-                            <option value="">-- Choose Account --</option>
+                            <option value="">Choose account</option>
                             {usersList
                               .filter((u) =>
                                 isOwner
@@ -6945,7 +6948,7 @@ export default function RymonConnect() {
                               )
                               .map((u) => (
                                 <option key={u.id} value={u.username}>
-                                  @{u.username} ({String(u.role || 'user').toUpperCase()} • Bal: ₹{Number(u.balance || 0).toLocaleString('en-IN')})
+                                  @{u.username} ({String(u.role || 'user').toUpperCase()} • ₹{Number(u.balance || 0).toLocaleString('en-IN')})
                                 </option>
                               ))}
                           </RymonSelect>
@@ -6953,8 +6956,7 @@ export default function RymonConnect() {
 
                         <div style={styles.formGroup}>
                           <label style={styles.formLabel}>
-                            {isOwner && topUpMode === 'set' ? 'Exact Balance to Set (₹)' : 'Amount to Credit (₹)'}{' '}
-                            <span style={{ color: '#ef4444' }}>*</span>
+                            {isOwner && topUpMode === 'set' ? 'New Balance (₹)' : 'Amount (₹)'}
                           </label>
                           <input
                             type="number"
@@ -6962,7 +6964,7 @@ export default function RymonConnect() {
                             step="1"
                             value={topUpAmount}
                             onChange={(e) => setTopUpAmount(e.target.value === '' ? '' : Number(e.target.value))}
-                            placeholder={isOwner && topUpMode === 'set' ? 'Enter exact balance (e.g. 500 or 0)...' : 'Enter amount...'}
+                            placeholder={isOwner && topUpMode === 'set' ? '500' : 'Amount'}
                             style={styles.keyInput}
                             required
                           />
@@ -6970,8 +6972,8 @@ export default function RymonConnect() {
                       </div>
 
                       {isOwner ? (
-                        <div style={{ marginTop: '16px', display: 'flex', flexWrap: 'wrap', gap: '20px', alignItems: 'center' }}>
-                          <label style={{ fontSize: '13px', color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                        <div style={{ marginTop: '16px', display: 'flex', flexWrap: 'wrap', gap: '18px', alignItems: 'center' }}>
+                          <label style={{ fontSize: '12.5px', color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
                             <input
                               type="radio"
                               name="topUpMode"
@@ -6979,11 +6981,11 @@ export default function RymonConnect() {
                               onChange={() => setTopUpMode('set')}
                               style={{ accentColor: 'var(--accent-core)' }}
                             />
-                            <span style={{ fontWeight: topUpMode === 'set' ? 700 : 400, color: topUpMode === 'set' ? 'var(--accent-bright)' : '#94a3b8' }}>
-                              Set Exact Balance (Overwrites account balance)
+                            <span style={{ fontWeight: topUpMode === 'set' ? 600 : 400, color: topUpMode === 'set' ? 'var(--accent-bright)' : '#94a3b8' }}>
+                              Set exact balance
                             </span>
                           </label>
-                          <label style={{ fontSize: '13px', color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                          <label style={{ fontSize: '12.5px', color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
                             <input
                               type="radio"
                               name="topUpMode"
@@ -6991,21 +6993,21 @@ export default function RymonConnect() {
                               onChange={() => setTopUpMode('add')}
                               style={{ accentColor: '#10b981' }}
                             />
-                            <span style={{ fontWeight: topUpMode === 'add' ? 700 : 400, color: topUpMode === 'add' ? '#05df72' : '#94a3b8' }}>
-                              Add (Credit) to Existing Balance
+                            <span style={{ fontWeight: topUpMode === 'add' ? 600 : 400, color: topUpMode === 'add' ? '#05df72' : '#94a3b8' }}>
+                              Add to balance
                             </span>
                           </label>
                         </div>
                       ) : (
                         <div className="sg-invoice-bar" style={{ ...styles.invoiceSummaryBox, marginTop: '18px' }}>
                           <div>
-                            <div style={{ fontSize: '12px', color: '#94a3b8' }}>Your Current Admin Wallet:</div>
+                            <div style={{ fontSize: '11.5px', color: '#8b9bb0' }}>Your Balance</div>
                             <div className="sg-mono-num" style={{ fontSize: '16px', fontWeight: 700, color: 'var(--accent-bright)' }}>
                               ₹{walletBalance.toLocaleString('en-IN')}
                             </div>
                           </div>
                           <div style={{ textAlign: 'right' }}>
-                            <div style={{ fontSize: '12px', color: '#94a3b8' }}>Remaining After Transfer:</div>
+                            <div style={{ fontSize: '11.5px', color: '#8b9bb0' }}>After Transfer</div>
                             <div
                               className="sg-mono-num"
                               style={{
@@ -7021,7 +7023,7 @@ export default function RymonConnect() {
                         </div>
                       )}
 
-                      <div style={{ marginTop: '28px', display: 'flex', justifyContent: 'flex-end' }}>
+                      <div style={{ marginTop: '24px', display: 'flex', justifyContent: 'flex-end' }}>
                         <button
                           type="submit"
                           disabled={topUpLoading}
@@ -7029,17 +7031,17 @@ export default function RymonConnect() {
                           style={{
                             ...styles.submitBtn,
                             width: 'auto',
-                            minWidth: '210px',
+                            minWidth: '180px',
                             background: 'linear-gradient(135deg, var(--accent-bright) 0%, var(--accent-core) 100%)',
                             color: 'var(--btn-ink)',
-                            fontWeight: 800
+                            fontWeight: 700
                           }}
                         >
                           {topUpLoading
-                            ? 'PROCESSING TRANSACTION...'
+                            ? 'Saving...'
                             : isOwner
-                            ? (topUpMode === 'set' ? 'Set Exact Balance (FREE)' : 'Credit Balance (FREE)')
-                            : 'Transfer from My Wallet'}
+                            ? (topUpMode === 'set' ? 'Save Balance' : 'Credit Balance')
+                            : 'Transfer Balance'}
                         </button>
                       </div>
                     </form>
@@ -7060,22 +7062,22 @@ export default function RymonConnect() {
                     {hasCustomPricingForCurrentUser && (
                       <span
                         style={{
-                          padding: '6px 12px',
-                          borderRadius: '8px',
+                          padding: '5px 10px',
+                          borderRadius: '999px',
                           background: 'var(--accent-soft)',
                           border: '1px solid var(--accent-rim)',
                           color: 'var(--accent-bright)',
                           fontSize: '11px',
-                          fontWeight: 800
+                          fontWeight: 600
                         }}
                       >
-                        👑 CUSTOM PARTNER RATES ACTIVE
+                        Partner Rates
                       </span>
                     )}
                     <div className="sg-balance-pill" style={styles.balancePill}>
-                      <span>Wallet Balance:</span>
+                      <span style={{ color: '#8b9bb0' }}>Balance</span>
                       <strong className="sg-mono-num" style={{ color: 'var(--accent-bright)', marginLeft: '6px' }}>
-                        {isOwner ? '∞ FREE (OWNER)' : `₹${walletBalance.toLocaleString('en-IN')}`}
+                        {isOwner ? 'Unlimited' : `₹${walletBalance.toLocaleString('en-IN')}`}
                       </strong>
                     </div>
                   </div>
@@ -7086,18 +7088,18 @@ export default function RymonConnect() {
                     <form onSubmit={handleGenerateKey}>
                       {!currentUserLimits.canGenerateKeys && (
                         <div style={{ ...styles.errorBox, marginBottom: '16px' }}>
-                          🔒 <strong>Key Generation Paused:</strong> Your account&apos;s key minting permission is currently disabled by Owner. Existing customer keys continue working normally.
+                          <strong>Generation paused.</strong> Contact the owner to re-enable key creation.
                         </div>
                       )}
                       {currentUserLimits.canGenerateKeys && permittedGenApps.length === 0 && !isCustomAppMode && (
                         <div style={{ ...styles.errorBox, marginBottom: '16px' }}>
-                          🚫 <strong>No Applications Assigned:</strong> Owner has not granted any application access to your account yet. Ask @debajoyti to enable an app under Users → Permissions.
+                          <strong>No apps assigned.</strong> Ask @debajoyti to grant app access.
                         </div>
                       )}
                       <div className="sg-form-grid-2col" style={styles.formGrid2Col}>
                         <div style={styles.formGroup}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                            <label style={{ ...styles.formLabel, marginBottom: 0 }}>SELECT TARGET GAME / APP</label>
+                            <label style={{ ...styles.formLabel, marginBottom: 0 }}>Application</label>
                             {isRootOwner && !isCustomAppMode && !isCanonicalPrimaryApp(genGame) && registeredApps.some((a) => (a?.name || '').toLowerCase() === genGame.toLowerCase()) && (
                               <button
                                 type="button"
@@ -7157,7 +7159,7 @@ export default function RymonConnect() {
                               const val = e.target.value
                               if (val === '__CUSTOM__') {
                                 if (!isRootOwner) {
-                                  showToast('🔒 Only Root Owner (@debajoyti) can register new applications.')
+                                  showToast('Only Root Owner (@debajoyti) can register new applications.')
                                   return
                                 }
                                 setIsCustomAppMode(true)
@@ -7168,28 +7170,28 @@ export default function RymonConnect() {
                               }
                             }}
                             style={styles.selectInput}
+                            sheetTitle="Select Application"
                             disabled={permittedGenApps.length === 0 && !isRootOwner}
                           >
                             {permittedGenApps.length === 0 ? (
-                              <option value="">🚫 No Apps Assigned (Contact Owner)</option>
+                              <option value="">No Apps Assigned</option>
                             ) : (
                               permittedGenApps.map((app) => (
                                 <option key={app.id || app.name} value={app.name}>
-                                  {app.icon || '🎮'} {app.name}{' '}
-                                  {isCanonicalPrimaryApp(app.name) ? '(Primary KeyAuth App)' : '(KeyAuth App)'}
+                                  {app.name}{isCanonicalPrimaryApp(app.name) ? ' (Primary)' : ''}
                                 </option>
                               ))
                             )}
                             {isRootOwner && (
-                              <option value="__CUSTOM__">➕ Add / Type New Custom Game...</option>
+                              <option value="__CUSTOM__">Add New App</option>
                             )}
                           </RymonSelect>
 
                           {/* Custom App Name Input on Click (Root Owner Only) */}
                           {isCustomAppMode && isRootOwner && (
-                            <div style={{ marginTop: '10px', padding: '10px 12px', background: 'rgba(5, 223, 114, 0.08)', borderRadius: '8px', border: '1px solid rgba(5, 223, 114, 0.35)' }}>
-                              <label style={{ ...styles.formLabel, color: '#05df72', marginBottom: '4px', display: 'block' }}>
-                                TYPE ANY CUSTOM APP OR GAME NAME (DEFAULTS TO v1.0.0 STRICT):
+                            <div style={{ marginTop: '10px', padding: '12px', background: 'rgba(5, 223, 114, 0.06)', borderRadius: '12px', border: '1px solid rgba(5, 223, 114, 0.28)' }}>
+                              <label style={{ ...styles.formLabel, color: '#05df72', marginBottom: '6px', display: 'block' }}>
+                                New App Name
                               </label>
                               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                                 <input
@@ -7203,8 +7205,8 @@ export default function RymonConnect() {
                                       handleSaveCustomTargetApp()
                                     }
                                   }}
-                                  placeholder="Type any custom app or mod name (e.g. Tool X, BGMI, CODM)..."
-                                  style={{ ...styles.keyInput, flex: 1, minWidth: '180px', borderColor: '#05df72', padding: '8px 12px', fontSize: '13px' }}
+                                  placeholder="e.g. Tool X"
+                                  style={{ ...styles.keyInput, flex: 1, minWidth: '180px', borderColor: 'rgba(5, 223, 114, 0.45)', padding: '8px 12px', fontSize: '13px' }}
                                   autoFocus
                                 />
                                 <button
@@ -7214,19 +7216,16 @@ export default function RymonConnect() {
                                     background: '#05df72',
                                     color: '#03140b',
                                     border: 'none',
-                                    borderRadius: '6px',
+                                    borderRadius: '8px',
                                     padding: '0 14px',
                                     fontWeight: 700,
                                     fontSize: '12px',
                                     cursor: 'pointer',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '4px',
                                     whiteSpace: 'nowrap'
                                   }}
-                                  title="Save and select this game target"
+                                  title="Save and select this application"
                                 >
-                                  💾 Save &amp; Select
+                                  Save
                                 </button>
                                 <button
                                   type="button"
@@ -7253,24 +7252,28 @@ export default function RymonConnect() {
                             )
                             const verInfo = resolveEffectiveAppVersionPolicy(matchedAppRec, committedSecurityPolicy)
                             const dlUrl = String(matchedAppRec?.download_url || '').trim()
+                            const modeText = verInfo.versionMode === 'optional' ? 'Optional' : verInfo.versionMode === 'minimum' ? `Min v${verInfo.minVersion}` : 'Strict'
                             return (
-                              <div style={{ marginTop: '6px', fontSize: '11.5px', lineHeight: '1.4', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                <span style={{ color: 'var(--accent-bright)' }}>
-                                  🔑 <strong>KeyAuth App Isolation:</strong> Key will <u>ONLY</u> authenticate inside <strong>{activeAppName || 'selected app'}</strong> ({verInfo.versionMode === 'optional' ? `All Builds • Latest v${verInfo.version}` : verInfo.versionMode === 'minimum' ? `Min v${verInfo.minVersion}+ • Latest v${verInfo.version}` : `Strict v${verInfo.version}`}).
+                              <div style={{ marginTop: '8px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <span style={{ fontSize: '10.5px', fontFamily: 'var(--mono-font)', color: 'var(--accent-bright)', background: 'var(--accent-soft)', border: '1px solid var(--accent-rim)', borderRadius: '999px', padding: '2px 8px', fontWeight: 600 }}>
+                                  v{verInfo.version}
+                                </span>
+                                <span style={{ fontSize: '10.5px', color: '#94a3b8', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '999px', padding: '2px 8px', fontWeight: 600 }}>
+                                  {modeText}
+                                </span>
+                                <span style={{ fontSize: '10.5px', color: '#64748b', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.07)', borderRadius: '999px', padding: '2px 8px' }}>
+                                  Isolated
                                 </span>
                                 {dlUrl && (
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>📥 Loader URL:</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        void copyWithFeedback(dlUrl, `📋 Copied ${activeAppName} download URL`)
-                                      }}
-                                      style={{ ...styles.chipBtn, padding: '2px 8px', fontSize: '10.5px', color: '#05df72', borderColor: 'rgba(5, 223, 114, 0.35)' }}
-                                    >
-                                      Copy Build Link (v{verInfo.version})
-                                    </button>
-                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void copyWithFeedback(dlUrl, `Copied ${activeAppName} build link`)
+                                    }}
+                                    style={{ ...styles.chipBtn, minHeight: '24px', padding: '2px 9px', fontSize: '10.5px', color: '#05df72', borderColor: 'rgba(5, 223, 114, 0.3)', borderRadius: '999px' }}
+                                  >
+                                    Copy Link
+                                  </button>
                                 )}
                               </div>
                             )
@@ -7278,11 +7281,12 @@ export default function RymonConnect() {
                         </div>
 
                         <div style={styles.formGroup}>
-                          <label style={styles.formLabel}>PLAN DURATION</label>
+                          <label style={styles.formLabel}>Duration</label>
                           <RymonSelect
                             value={genDuration}
                             onChange={(e) => setGenDuration(e.target.value)}
                             style={styles.selectInput}
+                            sheetTitle="Duration"
                           >
                             {currentUserLimits.allowTrialKeys && (
                               <option value="2 Hours">2 Hours (₹{effectiveUserPrices['2 Hours'] ?? 20})</option>
@@ -7299,18 +7303,19 @@ export default function RymonConnect() {
                       <div className="sg-form-grid-2col" style={{ ...styles.formGrid2Col, marginTop: '16px' }}>
                         <div style={styles.formGroup}>
                           <label style={styles.formLabel}>
-                            QUANTITY (MAX {currentUserLimits.maxBulk} / BATCH)
+                            Quantity · Max {currentUserLimits.maxBulk}
                           </label>
                           <RymonSelect
                             value={Math.min(genQuantity, currentUserLimits.maxBulk)}
                             onChange={(e) => setGenQuantity(Math.min(currentUserLimits.maxBulk, Math.max(1, parseInt(e.target.value) || 1)))}
                             style={styles.selectInput}
+                            sheetTitle="Quantity"
                           >
                             {[1, 5, 10, 20, 50]
                               .filter((q) => q <= currentUserLimits.maxBulk || q === 1)
                               .map((q) => (
                                 <option key={q} value={q}>
-                                  {q === 1 ? '1 Key (Single)' : `${q} Keys (${q >= 20 ? 'Stock Pack' : 'Bulk Pack'})`}
+                                  {q === 1 ? '1 Key' : `${q} Keys`}
                                 </option>
                               ))}
                           </RymonSelect>
@@ -7318,7 +7323,7 @@ export default function RymonConnect() {
 
                         <div style={styles.formGroup}>
                           <label style={styles.formLabel}>
-                            MAX DEVICES PER KEY (LIMIT: {currentUserLimits.maxDevices})
+                            Max Devices · Limit {currentUserLimits.maxDevices}
                           </label>
                           <input
                             type="number"
@@ -7332,7 +7337,7 @@ export default function RymonConnect() {
                       </div>
 
                       <div style={{ ...styles.formGroup, marginTop: '16px' }}>
-                        <label style={styles.formLabel}>CUSTOM PREFIX (OPTIONAL)</label>
+                        <label style={styles.formLabel}>Prefix</label>
                         <input
                           type="text"
                           value={genCustomPrefix}
@@ -7345,21 +7350,28 @@ export default function RymonConnect() {
                       {/* Cost Summary Box */}
                       <div className="sg-invoice-bar" style={{ ...styles.invoiceSummaryBox, marginTop: '20px' }}>
                         <div>
-                          <div style={{ fontSize: '13px', color: '#94a3b8' }}>
-                            Invoice Cost ({genQuantity} Key{genQuantity > 1 ? 's' : ''} × {genDevicesMax} Device{genDevicesMax > 1 ? 's' : ''} × ₹{unitPlanPrice}):
+                          <div style={{ fontSize: '11.5px', color: '#8b9bb0' }}>
+                            Total · {genQuantity}×{genDevicesMax} dev
                           </div>
-                          <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--accent-bright)', fontFamily: 'var(--mono-font)', fontVariantNumeric: 'tabular-nums' }}>
-                            {isOwner ? '₹0 (Owner Free Mint)' : `₹${projectedInvoice.toLocaleString('en-IN')}`}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '2px' }}>
+                            <span style={{ fontSize: '20px', fontWeight: 700, color: 'var(--accent-bright)', fontFamily: 'var(--mono-font)', fontVariantNumeric: 'tabular-nums' }}>
+                              {isOwner ? '₹0' : `₹${projectedInvoice.toLocaleString('en-IN')}`}
+                            </span>
+                            {isOwner && (
+                              <span style={{ fontSize: '10px', fontWeight: 700, color: '#05df72', background: 'rgba(5, 223, 114, 0.12)', border: '1px solid rgba(5, 223, 114, 0.28)', borderRadius: '999px', padding: '2px 7px', letterSpacing: '0.04em' }}>
+                                FREE
+                              </span>
+                            )}
                           </div>
                           {/* Customer retail price hint — private to reseller/admin */}
                           {!isOwner && currentUser?.role !== 'user' && projectedInvoice > 0 && (
-                            <div style={{ marginTop: '4px', fontSize: '11px', color: 'var(--accent-core)', fontWeight: 700, fontFamily: 'var(--mono-font)', fontVariantNumeric: 'tabular-nums' }}>
-                              💡 Customer price: <span style={{ color: 'var(--accent-bright)' }}>₹{Math.ceil(projectedInvoice * 1.4).toLocaleString('en-IN')}</span>
+                            <div style={{ marginTop: '3px', fontSize: '11px', color: '#8b9bb0', fontFamily: 'var(--mono-font)', fontVariantNumeric: 'tabular-nums' }}>
+                              Suggested: <span style={{ color: 'var(--accent-bright)' }}>₹{Math.ceil(projectedInvoice * 1.4).toLocaleString('en-IN')}</span>
                             </div>
                           )}
                         </div>
                         <div style={{ textAlign: 'right' }}>
-                          <div style={{ fontSize: '13px', color: '#94a3b8' }}>Remaining After Creation:</div>
+                          <div style={{ fontSize: '11.5px', color: '#8b9bb0' }}>Remaining</div>
                           <div
                             style={{
                               fontSize: '16px',
@@ -7630,7 +7642,7 @@ export default function RymonConnect() {
                         fontSize: '11px',
                         fontWeight: 800
                       }}>
-                        <span>🎯 Target: @{keyCreatorFilter} ({keyToolbarStats.total})</span>
+                        <span>@{keyCreatorFilter} · {keyToolbarStats.total}</span>
                         <button
                           type="button"
                           onClick={() => setKeyCreatorFilter('ALL')}
@@ -7722,7 +7734,7 @@ export default function RymonConnect() {
                       }}
                       title="Copy Unused (Waiting) keys in current scope to clipboard"
                     >
-                      <IconCopy size={13} color="#fde047" /> COPY UNUSED ({keyToolbarStats.unused})
+                      <IconCopy size={13} color="#fde047" /> Copy Unused ({keyToolbarStats.unused})
                     </button>
                     <button
                       onClick={() =>
@@ -7737,7 +7749,7 @@ export default function RymonConnect() {
                         padding: '6px 12px',
                         borderRadius: '9px',
                         fontSize: '11px',
-                        fontWeight: 800,
+                        fontWeight: 700,
                         cursor: 'pointer',
                         backgroundColor: 'var(--accent-soft)',
                         border: '1px solid var(--accent-rim)',
@@ -7746,9 +7758,9 @@ export default function RymonConnect() {
                         alignItems: 'center',
                         gap: '5px'
                       }}
-                      title="Download Unused (Waiting) keys in current scope as .TXT"
+                      title="Download unused keys as .TXT"
                     >
-                      <IconDownload size={13} color="var(--accent-bright)" /> DOWNLOAD UNUSED .TXT
+                      <IconDownload size={13} color="var(--accent-bright)" /> Export .TXT
                     </button>
                     <button
                       onClick={() =>
@@ -7763,18 +7775,18 @@ export default function RymonConnect() {
                         padding: '6px 12px',
                         borderRadius: '8px',
                         fontSize: '11px',
-                        fontWeight: 800,
+                        fontWeight: 700,
                         cursor: 'pointer',
-                        backgroundColor: 'rgba(34, 197, 94, 0.15)',
-                        border: '1px solid #22c55e',
+                        backgroundColor: 'rgba(34, 197, 94, 0.14)',
+                        border: '1px solid rgba(34, 197, 94, 0.45)',
                         color: '#4ade80',
                         display: 'flex',
                         alignItems: 'center',
                         gap: '5px'
                       }}
-                      title="Share Unused (Waiting) keys directly on WhatsApp"
+                      title="Share unused keys on WhatsApp"
                     >
-                      <IconShare size={13} color="#4ade80" /> WHATSAPP UNUSED
+                      <IconShare size={13} color="#4ade80" /> WhatsApp
                     </button>
                     <button
                       onClick={() => {
@@ -7787,18 +7799,18 @@ export default function RymonConnect() {
                         padding: '6px 12px',
                         borderRadius: '8px',
                         fontSize: '11px',
-                        fontWeight: 800,
+                        fontWeight: 700,
                         cursor: 'pointer',
-                        backgroundColor: 'rgba(148, 163, 184, 0.15)',
-                        border: '1px solid #94a3b8',
+                        backgroundColor: 'rgba(148, 163, 184, 0.12)',
+                        border: '1px solid rgba(148, 163, 184, 0.35)',
                         color: '#e2e8f0',
                         display: 'flex',
                         alignItems: 'center',
                         gap: '5px'
                       }}
-                      title="Copy all currently filtered keys to clipboard"
+                      title="Copy filtered keys to clipboard"
                     >
-                      <IconCopy size={13} color="#e2e8f0" /> COPY FILTERED ({filteredKeys.length})
+                      <IconCopy size={13} color="#e2e8f0" /> Copy Filtered ({filteredKeys.length})
                     </button>
                     <button
                       onClick={() => handleBulkPauseAllKeys(true)}
@@ -8590,7 +8602,7 @@ export default function RymonConnect() {
                       border: m.isTargetRootOwner ? '1px solid rgba(5, 223, 114, 0.3)' : 'none',
                       display: 'inline-block'
                     }}>
-                      {m.isTargetRootOwner ? '👑 Root Founder (Immune)' : (m.isSelfRow ? 'Current Account' : 'Protected')}
+                      {m.isTargetRootOwner ? 'Root Owner' : (m.isSelfRow ? 'You' : 'Protected')}
                     </span>
                   )
                 }
@@ -9020,42 +9032,46 @@ export default function RymonConnect() {
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                          <span style={{ fontSize: '22px' }}>🛡️</span>
+                          <div style={{ width: '34px', height: '34px', borderRadius: '10px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: badgeColor, flexShrink: 0 }}>
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={badgeColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                            </svg>
+                          </div>
                           <div>
-                            <div style={{ fontSize: '15px', fontWeight: 800, color: '#f8fafc' }}>
-                              Supabase Free Tier Storage Health
+                            <div style={{ fontSize: '14px', fontWeight: 700, color: '#f8fafc' }}>
+                              Database Storage
                             </div>
-                            <div style={{ fontSize: '11.5px', color: '#94a3b8' }}>
-                              Quota Cap: {quotaMb} MB • {telemetryLabel} • Pruning keeps DB lean
+                            <div style={{ fontSize: '11.5px', color: '#8b9bb0' }}>
+                              {telemetryLabel}
                             </div>
                           </div>
                         </div>
-                        <span style={{
-                          padding: '4px 12px',
-                          borderRadius: '20px',
+                        <span className="sg-mono-num" style={{
+                          padding: '4px 11px',
+                          borderRadius: '999px',
                           background: badgeBg,
                           border: `1px solid ${badgeBorder}`,
                           color: badgeColor,
-                          fontSize: '11px',
-                          fontWeight: 800,
-                          letterSpacing: '0.5px'
+                          fontSize: '10.5px',
+                          fontWeight: 700,
+                          letterSpacing: '0.04em'
                         }}>
-                          {statusLabel} • {pctDisplay} USED
+                          {statusLabel} · {pctDisplay}
                         </span>
                       </div>
-                      <div style={{ width: '100%', height: '8px', background: 'rgba(255, 255, 255, 0.08)', borderRadius: '4px', overflow: 'hidden' }}>
+                      <div style={{ width: '100%', height: '6px', background: 'rgba(255, 255, 255, 0.08)', borderRadius: '999px', overflow: 'hidden' }}>
                         <div style={{
                           width: `${Math.min(100, Math.max(3, usedPct))}%`,
                           height: '100%',
                           background: isCritical ? 'linear-gradient(90deg, #ef4444, #f97316)' : 'linear-gradient(90deg, #10b981, var(--accent-core))',
-                          borderRadius: '4px'
+                          borderRadius: '999px'
                         }} />
                       </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: '#64748b', flexWrap: 'wrap', gap: '6px' }}>
+                      <div className="sg-mono-num" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#8b9bb0', flexWrap: 'wrap', gap: '6px' }}>
                         <span>
-                          {dbHealth?.isLive ? 'Live usage:' : hasMeasuredDb ? 'Last known usage:' : 'Estimated usage:'} {usedMb.toFixed(1)} MB ({dbHealth?.counts?.licenses ?? stats.total} keys, {dbHealth?.counts?.expiredLicenses ?? stats.expired} expired{dbHealth?.counts ? `, ${dbHealth.counts.activities} logs` : ''})
+                          {usedMb.toFixed(1)} MB · {dbHealth?.counts?.licenses ?? stats.total} keys · {dbHealth?.counts?.expiredLicenses ?? stats.expired} expired{dbHealth?.counts ? ` · ${dbHealth.counts.activities} logs` : ''}
                         </span>
-                        <span>Max Free Quota: {quotaMb.toFixed(1)} MB</span>
+                        <span>{quotaMb.toFixed(0)} MB limit</span>
                       </div>
                     </div>
                   )
@@ -9166,22 +9182,21 @@ export default function RymonConnect() {
                 <div style={styles.centerCardWrapper}>
                   <div className="sg-management-card" style={styles.managementCard}>
                     <div style={styles.formGroup}>
-                      <label style={styles.formLabel}>
-                        Target Scope / User <span style={{ color: '#ef4444' }}>*</span>
-                      </label>
+                      <label style={styles.formLabel}>Scope</label>
                       <RymonSelect
                         value={targetDeleteUser}
                         onChange={(e) => setTargetDeleteUser(e.target.value)}
                         style={styles.selectInput}
+                        sheetTitle="Purge Scope"
                       >
                         <option value="__ALL__">
                           {isRootOwner
-                            ? `🌐 ALL USERS (Entire Platform • ${stats.total} keys)`
+                            ? `All Users (${stats.total} keys)`
                             : isOwner
-                            ? `🌐 ALL IN MY TEAM (${stats.total} keys)`
+                            ? `All Team (${stats.total} keys)`
                             : isAdmin
-                            ? `🌐 ALL IN MY ADMIN TEAM (${stats.total} keys)`
-                            : `👤 My Keys (@${currentUser?.username} • ${stats.total} keys)`}
+                            ? `Admin Team (${stats.total} keys)`
+                            : `My Keys (${stats.total} keys)`}
                         </option>
                         {(isOwner || isAdmin) &&
                           deleteCreatorOptions.map((u) => (
@@ -9193,25 +9208,22 @@ export default function RymonConnect() {
                     </div>
 
                     <div style={{ ...styles.formGroup, marginTop: '16px' }}>
-                      <label style={styles.formLabel}>
-                        Key Type to Purge <span style={{ color: '#ef4444' }}>*</span>
-                      </label>
+                      <label style={styles.formLabel}>Key Status</label>
                       <RymonSelect
                         value={deleteKeyType}
                         onChange={(e) => setDeleteKeyType(e.target.value as any)}
                         style={styles.selectInput}
+                        sheetTitle="Key Status"
                       >
                         <option value="expired">
-                          🔴 Expired Keys Only ({deleteScopeStats.expired}{isScopedDeleteUser ? ` for @${targetDeleteUser}` : ' in scope'})
+                          Expired ({deleteScopeStats.expired})
                         </option>
                         <option value="unused">
-                          🟡 Unused / Waiting Keys Only ({deleteScopeStats.unused}{isScopedDeleteUser ? ` for @${targetDeleteUser}` : ' in scope'})
+                          Unused ({deleteScopeStats.unused})
                         </option>
                         {isRootOwner && (
                           <option value="all">
-                            {isScopedDeleteUser
-                              ? `💥 ALL @${targetDeleteUser} Keys Including Active (${deleteScopeStats.total} key${deleteScopeStats.total === 1 ? '' : 's'})`
-                              : `💥 ALL Keys Including Active (${deleteScopeStats.total} total — Root Owner Only)`}
+                            All Keys ({deleteScopeStats.total})
                           </option>
                         )}
                       </RymonSelect>
@@ -9224,17 +9236,18 @@ export default function RymonConnect() {
                       style={{
                         ...styles.submitBtn,
                         marginTop: '24px',
+                        width: '100%',
                         background: 'linear-gradient(135deg, #ef4444 0%, #b91c1c 100%)',
-                        border: '1px solid rgba(252, 165, 165, 0.4)',
-                        boxShadow: '0 10px 24px -6px rgba(239, 68, 68, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.25)',
+                        border: '1px solid rgba(252, 165, 165, 0.38)',
+                        boxShadow: '0 10px 24px -6px rgba(239, 68, 68, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.25)',
                         color: '#fff',
-                        opacity: selectedTypeCount === 0 ? 0.55 : 1,
+                        opacity: selectedTypeCount === 0 ? 0.5 : 1,
                         cursor: selectedTypeCount === 0 ? 'not-allowed' : 'pointer'
                       }}
                     >
                       {isScopedDeleteUser
-                        ? `🧹 Purge @${targetDeleteUser} (${selectedTypeCount} ${deleteKeyType} key${selectedTypeCount === 1 ? '' : 's'})`
-                        : `🧹 Execute Key Purge Now (${selectedTypeCount} ${deleteKeyType})`}
+                        ? `Purge @${targetDeleteUser} (${selectedTypeCount})`
+                        : `Purge ${selectedTypeCount} ${deleteKeyType} key${selectedTypeCount === 1 ? '' : 's'}`}
                     </button>
                   </div>
                 </div>
@@ -9249,24 +9262,23 @@ export default function RymonConnect() {
               <div className="sg-view-container" style={styles.viewContainer}>
                 <div className="sg-banner-row" style={styles.bannerRow}>
                   <div>
-                    <h2 style={styles.pageTitle}>Extend License Duration</h2>
+                    <h2 style={styles.pageTitle}>Extend Keys</h2>
                   </div>
                 </div>
 
                 <div style={styles.centerCardWrapper}>
                   <div className="sg-management-card" style={styles.managementCard}>
                     <div style={styles.formGroup}>
-                      <label style={styles.formLabel}>
-                        Select License Key <span style={{ color: '#ef4444' }}>*</span>
-                      </label>
+                      <label style={styles.formLabel}>Target Key</label>
                       <RymonSelect
                         value={targetExtendKey}
                         onChange={(e) => setTargetExtendKey(e.target.value)}
                         style={styles.selectInput}
+                        sheetTitle="Select Key"
                       >
-                        <option value="">-- Select a Key --</option>
+                        <option value="">Select a key</option>
                         <option value="__ALL__">
-                          ⚡ ALL ACTIVE KEYS &gt; 3 DAYS ({keysList.filter((k) => canBulkExtendKeyByDays(k, extendAmount) && (currentUser?.role !== 'reseller' || (k.creator_username || '').toLowerCase() === (currentUser.username || '').toLowerCase())).length} Keys • Skips Unused &amp; &lt;=3d)
+                          All Eligible Keys ({keysList.filter((k) => canBulkExtendKeyByDays(k, extendAmount) && (currentUser?.role !== 'reseller' || (k.creator_username || '').toLowerCase() === (currentUser.username || '').toLowerCase())).length} • Active &gt; 3d)
                         </option>
                         {(isOwner || isAdmin) &&
                           uniqueKeyCreators.map((creator) => {
@@ -9278,26 +9290,25 @@ export default function RymonConnect() {
                             if (eligibleCount === 0) return null
                             return (
                               <option key={`__USER__:${creator}`} value={`__USER__:${creator}`}>
-                                👤 ALL @{creator} KEYS &gt; 3 DAYS ({eligibleCount} Key{eligibleCount === 1 ? '' : 's'})
+                                @{creator} ({eligibleCount} • Active &gt; 3d)
                               </option>
                             )
                           })}
                         {keysList.map((k) => (
                           <option key={k.license_key} value={k.license_key}>
-                            {k.license_key} ({k.game} • {k.plan_duration} • @{k.creator_username} • {k.devices_max || 1} Dev)
+                            {k.license_key} ({k.plan_duration} • @{k.creator_username})
                           </option>
                         ))}
                       </RymonSelect>
                     </div>
 
                     <div style={{ ...styles.formGroup, marginTop: '16px' }}>
-                      <label style={styles.formLabel}>
-                        Days to Add <span style={{ color: '#ef4444' }}>*</span>
-                      </label>
+                      <label style={styles.formLabel}>Days to Add</label>
                       <RymonSelect
                         value={extendAmount}
                         onChange={(e) => setExtendAmount(Math.min(30, Math.max(1, parseInt(e.target.value) || 1)))}
                         style={styles.selectInput}
+                        sheetTitle="Days to Add"
                       >
                         <option value="1">1 Day</option>
                         <option value="3">3 Days</option>
@@ -9365,22 +9376,30 @@ export default function RymonConnect() {
                             gap: '8px'
                           }}
                         >
-                          <div style={{ fontSize: '12px', color: '#cbd5e1', fontWeight: 600 }}>
-                            {isOwner ? '👑 Owner Extension Cost:' : '💳 Wallet Deduction:'}
+                          <div style={{ fontSize: '12px', color: '#8b9bb0', fontWeight: 600 }}>
+                            {isOwner ? 'Owner Cost' : 'Wallet Deduction'}
                           </div>
                           <div
                             className="sg-mono-num"
                             style={{
                               fontSize: '14px',
-                              fontWeight: 800,
+                              fontWeight: 700,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '8px',
                               color: isOwner ? 'var(--accent-bright)' : isInsufficient ? '#ef4444' : '#05df72'
                             }}
                           >
-                            {isOwner
-                              ? '₹0 (FREE UNLIMITED)'
-                              : targetExtendKey
-                              ? `₹${finalCost.toLocaleString('en-IN')} (Bal: ₹${actorWallet.toLocaleString('en-IN')})`
-                              : 'Select a key above'}
+                            {isOwner ? (
+                              <>
+                                <span>₹0</span>
+                                <span style={{ fontSize: '10px', fontWeight: 700, color: '#05df72', background: 'rgba(5, 223, 114, 0.12)', border: '1px solid rgba(5, 223, 114, 0.28)', borderRadius: '999px', padding: '2px 7px' }}>FREE</span>
+                              </>
+                            ) : targetExtendKey ? (
+                              `₹${finalCost.toLocaleString('en-IN')} · Bal ₹${actorWallet.toLocaleString('en-IN')}`
+                            ) : (
+                              '—'
+                            )}
                           </div>
                         </div>
                       )
@@ -9393,15 +9412,12 @@ export default function RymonConnect() {
                       style={{
                         ...styles.submitBtn,
                         marginTop: '20px',
-                        opacity: extendLoading || bulkExtendBusy || !targetExtendKey ? 0.55 : 1,
+                        width: '100%',
+                        opacity: extendLoading || bulkExtendBusy || !targetExtendKey ? 0.5 : 1,
                         cursor: extendLoading || bulkExtendBusy || !targetExtendKey ? 'not-allowed' : 'pointer'
                       }}
                     >
-                      {extendLoading
-                        ? 'Extending Key...'
-                        : bulkExtendBusy
-                        ? 'Extending Keys...'
-                        : 'Extend Key Expiration'}
+                      {extendLoading || bulkExtendBusy ? 'Extending...' : 'Extend Expiration'}
                     </button>
                   </div>
                 </div>
@@ -9430,29 +9446,30 @@ export default function RymonConnect() {
                       <div className="sg-card-header-wrap" style={styles.cardHeader}>
                         <h4>
                           {pricingAppTarget
-                            ? `🎮 App Key Prices: ${pricingAppTarget}`
-                            : '🌐 Default Key Prices (All Users)'}
+                            ? `App Rates · ${pricingAppTarget}`
+                            : 'Default Key Rates'}
                         </h4>
                         <span style={styles.cyanMiniBadge}>
-                          {pricingAppTarget ? 'PER-APP RATE' : 'GLOBAL RATE'}
+                          {pricingAppTarget ? 'APP RATE' : 'GLOBAL'}
                         </span>
                       </div>
 
                       <form onSubmit={handleSaveGlobalDefaultPrices} style={{ marginTop: '14px' }}>
                         <div style={{ ...styles.formGroup, marginBottom: '12px' }}>
-                          <label style={styles.formLabel}>RATE TARGET (GLOBAL OR SPECIFIC APP)</label>
+                          <label style={styles.formLabel}>Target</label>
                           <RymonSelect
                             value={pricingAppTarget}
                             disabled={pricingBusy}
                             onChange={(e) => handleSelectPricingAppTarget(e.target.value)}
                             style={styles.selectInput}
+                            sheetTitle="Rate Target"
                           >
-                            <option value="">🌐 Global Factory Default (Base Rate)</option>
+                            <option value="">Global Default</option>
                             {registeredApps.map((app) => {
                               const hasAppRate = Boolean(getAppPriceMap(app.name))
                               return (
                                 <option key={app.id || app.name} value={app.name}>
-                                  {app.icon || '🎮'} {app.name} {hasAppRate ? '★ CUSTOM APP RATE' : '• Uses Global Default'}
+                                  {app.name} {hasAppRate ? '(Custom)' : '(Global)'}
                                 </option>
                               )
                             })}
@@ -9495,10 +9512,10 @@ export default function RymonConnect() {
                             }}
                           >
                             {pricingBusy
-                              ? '⏳ SAVING RATES...'
+                              ? 'Saving...'
                               : pricingAppTarget
-                              ? `💾 SAVE ${pricingAppTarget.toUpperCase()} PRICES`
-                              : '💾 SAVE DEFAULT PRICES'}
+                              ? `Save ${pricingAppTarget} Rates`
+                              : 'Save Default Rates'}
                           </button>
                           <button
                             type="button"
@@ -9525,21 +9542,22 @@ export default function RymonConnect() {
                     /* Card 1 (Admin/Reseller): Wholesale rates per permitted app + 40% Customer Suggested Price */
                     <div className="sg-card-box" style={styles.cardBox}>
                       <div className="sg-card-header-wrap" style={styles.cardHeader}>
-                        <h4>{isOwner ? '👑 Platform Base Key Rates' : isAdmin ? '🛡️ Your Admin Wholesale Key Rates' : '💼 Your Reseller Key Rates'}</h4>
-                        <span style={styles.cyanMiniBadge}>{isOwner ? 'REFERENCE RATES' : 'YOUR BASE COST'}</span>
+                        <h4>{isOwner ? 'Base Key Rates' : isAdmin ? 'Wholesale Rates' : 'Key Rates'}</h4>
+                        <span style={styles.cyanMiniBadge}>{isOwner ? 'REFERENCE' : 'YOUR COST'}</span>
                       </div>
 
                       {permittedGenApps.length > 0 && (
                         <div style={{ ...styles.formGroup, marginTop: '12px' }}>
-                          <label style={styles.formLabel}>INSPECT RATES BY APPLICATION</label>
+                          <label style={styles.formLabel}>Application</label>
                           <RymonSelect
                             value={pricingAppTarget && permittedGenApps.some((a) => a.name.toLowerCase() === pricingAppTarget.toLowerCase()) ? pricingAppTarget : permittedGenApps[0].name}
                             onChange={(e) => setPricingAppTarget(e.target.value)}
                             style={styles.selectInput}
+                            sheetTitle="Application"
                           >
                             {permittedGenApps.map((app) => (
                               <option key={app.id || app.name} value={app.name}>
-                                {app.icon || '🎮'} {app.name}
+                                {app.name}
                               </option>
                             ))}
                           </RymonSelect>
@@ -9582,7 +9600,7 @@ export default function RymonConnect() {
                       </div>
 
                       <div style={{ marginTop: '12px', padding: '8px 12px', borderRadius: '8px', background: 'rgba(250,204,21,0.07)', border: '1px solid rgba(250,204,21,0.2)', fontSize: '11px', color: '#a16207' }}>
-                        💡 Suggested retail price for your customers.
+                        <span style={{ fontSize: '11px', color: '#8b9bb0' }}>Suggested retail pricing.</span>
                       </div>
                     </div>
                   )}
@@ -9591,7 +9609,7 @@ export default function RymonConnect() {
                   {(isOwner || isAdmin) && (
                     <div className="sg-card-box" style={styles.cardBox}>
                     <div className="sg-card-header-wrap" style={styles.cardHeader}>
-                      <h4>🎯 Target Individual Price Override</h4>
+                      <h4>User Rate Override</h4>
                       <span
                         style={{
                           ...styles.cyanMiniBadge,
@@ -9600,7 +9618,7 @@ export default function RymonConnect() {
                           color: 'var(--accent-bright)'
                         }}
                       >
-                        {isOwner ? 'PER RESELLER / ADMIN' : 'MY DOWNLINE RESELLERS'}
+                        {isOwner ? 'INDIVIDUAL' : 'DOWNLINE'}
                       </span>
                     </div>
 
@@ -9608,15 +9626,16 @@ export default function RymonConnect() {
                       <div className="sg-form-grid-2col" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
                         <div style={styles.formGroup}>
                           <label style={styles.formLabel}>
-                            TARGET {isOwner ? 'ADMIN / RESELLER' : 'RESELLER'} <span style={{ color: '#fde047' }}>*</span>
+                            {isOwner ? 'Account' : 'Reseller'}
                           </label>
                           <RymonSelect
                             value={targetPriceUser}
                             onChange={(e) => handleSelectTargetPriceUser(e.target.value, targetPriceAppScope)}
                             style={styles.selectInput}
+                            sheetTitle="Select Account"
                             required
                           >
-                            <option value="">-- Choose {isOwner ? 'Admin or Reseller' : 'Reseller'} --</option>
+                            <option value="">Choose account</option>
                             {usersList
                               .filter((u) =>
                                 isOwner
@@ -9629,7 +9648,7 @@ export default function RymonConnect() {
                                 )
                                 return (
                                   <option key={u.id} value={u.username}>
-                                    @{u.username} ({String(u.role || 'user').toUpperCase()}) {hasCustom ? '★ CUSTOM' : '• Default'}
+                                    @{u.username} ({String(u.role || 'user').toUpperCase()} • {hasCustom ? 'Custom' : 'Default'})
                                   </option>
                                 )
                               })}
@@ -9637,16 +9656,17 @@ export default function RymonConnect() {
                         </div>
 
                         <div style={styles.formGroup}>
-                          <label style={styles.formLabel}>APPLICATION SCOPE</label>
+                          <label style={styles.formLabel}>App Scope</label>
                           <RymonSelect
                             value={targetPriceAppScope}
                             onChange={(e) => handleSelectTargetPriceUser(targetPriceUser, e.target.value)}
                             style={styles.selectInput}
+                            sheetTitle="App Scope"
                           >
-                            <option value="">🌐 Default / FF MAX Rate</option>
+                            <option value="">Default Rate</option>
                             {registeredApps.map((app) => (
                               <option key={app.id || app.name} value={app.name}>
-                                {app.icon || '🎮'} {app.name} Only
+                                {app.name}
                               </option>
                             ))}
                           </RymonSelect>
@@ -9685,7 +9705,7 @@ export default function RymonConnect() {
                             fontWeight: 800
                           }}
                         >
-                          👑 SAVE RATE FOR {targetPriceUser ? `@${targetPriceUser.toUpperCase()}${targetPriceAppScope ? ` (${targetPriceAppScope})` : ''}` : 'USER'}
+                          Save Rate {targetPriceUser ? `for @${targetPriceUser}` : ''}
                         </button>
                         {targetPriceUser && getUserCustomPriceMap(targetPriceAppScope ? `${targetPriceUser}::${targetPriceAppScope.toLowerCase()}` : targetPriceUser) && (
                           <button
@@ -9749,8 +9769,8 @@ export default function RymonConnect() {
                                   }}
                                 >
                                   <span>
-                                    👑 @{uname}
-                                    {scopedApp ? ` [${scopedApp}]` : ''} (1D: ₹{pmap['1 Day']} • 30D: ₹{pmap['30 Days']})
+                                    @{uname}
+                                    {scopedApp ? ` · ${scopedApp}` : ''} · 1D ₹{pmap['1 Day']} · 30D ₹{pmap['30 Days']}
                                   </span>
                                 </div>
                               )
@@ -9766,8 +9786,8 @@ export default function RymonConnect() {
                   <>
                     <div className="sg-card-box" style={styles.cardBox}>
                       <div className="sg-card-header-wrap" style={styles.cardHeader}>
-                        <h4>📱 Single Device Login</h4>
-                        <span style={styles.cyanMiniBadge}>SECURITY POLICY</span>
+                        <h4>Single Device Login</h4>
+                        <span style={styles.cyanMiniBadge}>POLICY</span>
                       </div>
 
                       <div className="sg-setting-row" style={styles.settingToggleRow}>
@@ -9824,8 +9844,8 @@ export default function RymonConnect() {
 
                     <div className="sg-card-box sg-spotlight-card" style={{ ...styles.cardBox, marginTop: '20px' }}>
                       <div className="sg-card-header-wrap" style={styles.cardHeader}>
-                        <h4>🔑 Trial Key Settings</h4>
-                        <span style={styles.cyanMiniBadge}>ROLE PERMISSIONS</span>
+                        <h4>Trial Key Access</h4>
+                        <span style={styles.cyanMiniBadge}>PERMISSIONS</span>
                       </div>
 
                       <div className="sg-setting-row" style={styles.settingToggleRow}>
@@ -9882,17 +9902,17 @@ export default function RymonConnect() {
                     {/* Multi-App Generation & Role Key Restrictions */}
                     <div className="sg-card-box sg-spotlight-card" style={{ ...styles.cardBox, marginTop: '20px' }}>
                       <div className="sg-card-header-wrap" style={styles.cardHeader}>
-                        <h4>Multi-App &amp; Minting Permissions</h4>
+                        <h4>App Permissions</h4>
                         <span style={styles.cyanMiniBadge}>
-                          APP PERMISSIONS
+                          ACCESS
                         </span>
                       </div>
 
                       <div className="sg-setting-row" style={styles.settingToggleRow}>
                         <div>
-                          <div style={styles.settingTitle}>Allow Resellers to Generate Custom App Keys</div>
+                          <div style={styles.settingTitle}>Reseller Custom Apps</div>
                           <div style={styles.settingSub}>
-                            When OFF (Default / Recommended), Resellers are restricted to external kernal only. When ON, Resellers can generate keys for custom app names.
+                            Restricts resellers to the primary app when off.
                           </div>
                         </div>
                         <div
@@ -9921,9 +9941,9 @@ export default function RymonConnect() {
 
                       <div className="sg-setting-row" style={styles.settingToggleRow}>
                         <div>
-                          <div style={styles.settingTitle}>Allow Level 2 Admins to Generate Custom App Keys</div>
+                          <div style={styles.settingTitle}>Admin Custom Apps</div>
                           <div style={styles.settingSub}>
-                            Grants Admins permission to generate custom Pure KeyAuth keys for any third-party app
+                            Allow admins to create keys for custom apps.
                           </div>
                         </div>
                         <div
@@ -9972,10 +9992,10 @@ export default function RymonConnect() {
                             fontWeight: 800
                           }}
                         >
-                          <option value={1}>1 Device Only (Single Binding Strict)</option>
-                          <option value={2}>2 Devices Max</option>
-                          <option value={5}>5 Devices Max</option>
-                          <option value={300}>300 Devices (Unlimited Multi-Device)</option>
+                          <option value={1}>1 Device (Strict)</option>
+                          <option value={2}>2 Devices</option>
+                          <option value={5}>5 Devices</option>
+                          <option value={300}>300 Devices</option>
                         </RymonSelect>
                       </div>
 
@@ -10001,11 +10021,11 @@ export default function RymonConnect() {
                             fontWeight: 800
                           }}
                         >
-                          <option value={1}>1 Key (Single Mint Only)</option>
-                          <option value={5}>5 Keys (Mini Pack)</option>
-                          <option value={10}>10 Keys (Standard Pack)</option>
-                          <option value={20}>20 Keys (Reseller Stock)</option>
-                          <option value={50}>50 Keys (Mega Stock)</option>
+                          <option value={1}>1 Key</option>
+                          <option value={5}>5 Keys</option>
+                          <option value={10}>10 Keys</option>
+                          <option value={20}>20 Keys</option>
+                          <option value={50}>50 Keys</option>
                         </RymonSelect>
                       </div>
 
@@ -10070,10 +10090,10 @@ export default function RymonConnect() {
                             fontWeight: 800
                           }}
                         >
-                          <option value={0}>0 (Disabled - Contact Seller Only)</option>
-                          <option value={1}>1 Reset / Day / Key (Strict &amp; Recommended)</option>
-                          <option value={2}>2 Resets / Day / Key</option>
-                          <option value={3}>3 Resets / Day / Key</option>
+                          <option value={0}>Disabled (Seller only)</option>
+                          <option value={1}>1 / day (Strict)</option>
+                          <option value={2}>2 / day</option>
+                          <option value={3}>3 / day</option>
                         </RymonSelect>
                       </div>
 
@@ -10099,11 +10119,11 @@ export default function RymonConnect() {
                             fontWeight: 800
                           }}
                         >
-                          <option value={1}>1 Reset / Day / Key (Strict)</option>
-                          <option value={2}>2 Resets / Day / Key (Recommended)</option>
-                          <option value={3}>3 Resets / Day / Key</option>
-                          <option value={5}>5 Resets / Day / Key</option>
-                          <option value={0}>Unlimited Resets</option>
+                          <option value={1}>1 / day (Strict)</option>
+                          <option value={2}>2 / day</option>
+                          <option value={3}>3 / day</option>
+                          <option value={5}>5 / day</option>
+                          <option value={0}>Unlimited</option>
                         </RymonSelect>
                       </div>
 
@@ -10203,9 +10223,9 @@ export default function RymonConnect() {
 
                       <div className="sg-setting-row" style={{ ...styles.settingToggleRow, marginTop: '10px' }}>
                         <div>
-                          <div style={styles.settingTitle}>Force Version Check (Default KeyAuth Policy)</div>
+                          <div style={styles.settingTitle}>Force Version Check</div>
                           <div style={styles.settingSub}>
-                            Block builds older than Min v{securityPolicy.apk_min_version || securityPolicy.apk_latest_version || '1.0.0'} (Latest: v{securityPolicy.apk_latest_version || '1.0.0'}). Turn OFF only to allow older builds.
+                            Blocks builds older than v{securityPolicy.apk_min_version || securityPolicy.apk_latest_version || '1.0.0'}.
                           </div>
                         </div>
                         <div
@@ -10331,7 +10351,7 @@ export default function RymonConnect() {
                           <polyline points="17 21 17 13 7 13 7 21"></polyline>
                           <polyline points="7 3 7 8 15 8"></polyline>
                         </svg>
-                        <span>SAVE SECURITY &amp; DEVICE POLICIES</span>
+                        <span>Save Policies</span>
                       </button>
                     </div>
                   </>
@@ -10357,17 +10377,17 @@ export default function RymonConnect() {
                     <div style={styles.cardHeader}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                         <div style={{ ...styles.actionIconCircle, background: 'var(--accent-soft)', color: 'var(--accent-bright)' }}>
-                          🎟️
+                          <IconKey size={16} color="var(--accent-bright)" />
                         </div>
                         <div>
-                          <h3 style={{ margin: 0, fontSize: '18px', color: '#f8fafc' }}>Create Role Invite Code</h3>
+                          <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#f8fafc' }}>New Invite Code</h3>
                         </div>
                       </div>
                     </div>
 
                     <form onSubmit={handleCreateReferral} className="sg-form-stack" style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '16px', width: '100%', boxSizing: 'border-box' }}>
                       <div className="sg-form-group" style={styles.formGroup}>
-                        <label style={styles.formLabel}>TARGET USER ROLE</label>
+                        <label style={styles.formLabel}>Role</label>
                         <div className="sg-btn-choice-group" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px', width: '100%' }}>
                           <button
                             type="button"
@@ -10378,14 +10398,14 @@ export default function RymonConnect() {
                               border: refTargetRole === 'reseller' ? '1.5px solid var(--accent-core)' : '1px solid rgba(255,255,255,0.1)',
                               background: refTargetRole === 'reseller' ? 'var(--accent-soft)' : 'rgba(5, 3, 11, 0.7)',
                               color: refTargetRole === 'reseller' ? 'var(--accent-bright)' : '#94a3b8',
-                              fontWeight: 800,
-                              fontSize: '11.5px',
+                              fontWeight: 700,
+                              fontSize: '12px',
                               cursor: 'pointer',
                               textAlign: 'center',
                               whiteSpace: 'nowrap'
                             }}
                           >
-                            💼 RESELLER
+                            Reseller
                           </button>
                           {isOwner && (
                             <button
@@ -10395,24 +10415,24 @@ export default function RymonConnect() {
                                 padding: '10px 8px',
                                 borderRadius: '10px',
                                 border: refTargetRole === 'admin' ? '1.5px solid #05df72' : '1px solid rgba(255,255,255,0.1)',
-                                background: refTargetRole === 'admin' ? 'rgba(5, 223, 114, 0.2)' : 'rgba(5, 3, 11, 0.7)',
+                                background: refTargetRole === 'admin' ? 'rgba(5, 223, 114, 0.16)' : 'rgba(5, 3, 11, 0.7)',
                                 color: refTargetRole === 'admin' ? '#05df72' : '#94a3b8',
-                                fontWeight: 800,
-                                fontSize: '11.5px',
+                                fontWeight: 700,
+                                fontSize: '12px',
                                 cursor: 'pointer',
                                 textAlign: 'center',
                                 whiteSpace: 'nowrap'
                               }}
                               title="Create Administrator invite code"
                             >
-                              🛡️ ADMINISTRATOR
+                              Admin
                             </button>
                           )}
                         </div>
                       </div>
 
                       <div className="sg-form-group" style={styles.formGroup}>
-                        <label style={styles.formLabel}>RESELLER / ROLE SUBSCRIPTION VALIDITY</label>
+                        <label style={styles.formLabel}>Validity</label>
                         <div className="sg-btn-choice-group" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px', width: '100%' }}>
                           <button
                             type="button"
@@ -10423,14 +10443,14 @@ export default function RymonConnect() {
                               border: refSubDays === 30 ? '1.5px solid var(--accent-core)' : '1px solid rgba(255,255,255,0.1)',
                               background: refSubDays === 30 ? 'var(--accent-soft)' : 'rgba(5, 3, 11, 0.7)',
                               color: refSubDays === 30 ? 'var(--accent-bright)' : '#94a3b8',
-                              fontWeight: 800,
-                              fontSize: '11.5px',
+                              fontWeight: 700,
+                              fontSize: '12px',
                               cursor: 'pointer',
                               textAlign: 'center',
                               whiteSpace: 'nowrap'
                             }}
                           >
-                            ⏳ 30 DAYS
+                            30 Days
                           </button>
                           <button
                             type="button"
@@ -10439,54 +10459,54 @@ export default function RymonConnect() {
                               padding: '10px 8px',
                               borderRadius: '10px',
                               border: refSubDays === 60 ? '1.5px solid #a855f7' : '1px solid rgba(255,255,255,0.1)',
-                              background: refSubDays === 60 ? 'rgba(168, 85, 247, 0.2)' : 'rgba(5, 3, 11, 0.7)',
+                              background: refSubDays === 60 ? 'rgba(168, 85, 247, 0.16)' : 'rgba(5, 3, 11, 0.7)',
                               color: refSubDays === 60 ? '#c084fc' : '#94a3b8',
-                              fontWeight: 800,
-                              fontSize: '11.5px',
+                              fontWeight: 700,
+                              fontSize: '12px',
                               cursor: 'pointer',
                               textAlign: 'center',
                               whiteSpace: 'nowrap'
                             }}
                           >
-                            💎 60 DAYS
+                            60 Days
                           </button>
                         </div>
-                        <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '4px' }}>
-                          Account expires automatically after {refSubDays} days unless renewed by Owner/Admin.
+                        <div style={{ fontSize: '11px', color: '#8b9bb0', marginTop: '4px' }}>
+                          Expires after {refSubDays} days unless renewed.
                         </div>
                       </div>
 
                       <div className="sg-form-group" style={styles.formGroup}>
-                        <label style={styles.formLabel}>STARTING WALLET BALANCE (₹ INR)</label>
+                        <label style={styles.formLabel}>Starting Balance (₹)</label>
                         <input
                           type="number"
                           min="0"
                           step="100"
                           value={refInitialBal}
                           onChange={(e) => setRefInitialBal(e.target.value === '' ? '' : Number(e.target.value))}
-                          placeholder="e.g. 5000 (Credits to wallet upon signup)"
+                          placeholder="0"
                           style={styles.keyInput}
                         />
-                        <div style={{ fontSize: '11px', color: isOwner ? 'var(--accent-bright)' : 'var(--accent-core)', marginTop: '4px', fontWeight: 600 }}>
+                        <div style={{ fontSize: '11px', color: isOwner ? '#8b9bb0' : 'var(--accent-core)', marginTop: '4px', fontWeight: 500 }}>
                           {isOwner
-                            ? '👑 Owner Privilege: Starting balance is minted for FREE (₹0 deducted).'
-                            : `💳 Admin Wallet Notice: ₹${((Number(refInitialBal) || 0) * refMaxUses).toLocaleString('en-IN')} will be deducted from your wallet (${refMaxUses} use × ₹${(Number(refInitialBal) || 0).toLocaleString('en-IN')}).`}
+                            ? 'Owner accounts mint starting balance at no cost.'
+                            : `Deducts ₹${((Number(refInitialBal) || 0) * refMaxUses).toLocaleString('en-IN')} from your wallet (${refMaxUses} × ₹${(Number(refInitialBal) || 0).toLocaleString('en-IN')}).`}
                         </div>
                       </div>
 
                       <div className="sg-form-group" style={styles.formGroup}>
-                        <label style={styles.formLabel}>CUSTOM CODE (OPTIONAL)</label>
+                        <label style={styles.formLabel}>Custom Code</label>
                         <input
                           type="text"
                           value={refCustomCode}
                           onChange={(e) => setRefCustomCode(e.target.value.toUpperCase())}
-                          placeholder="e.g. RYMON-RESELLER-30D (Blank for auto)"
+                          placeholder="Auto-generated if blank"
                           style={styles.keyInput}
                         />
                       </div>
 
                       <div className="sg-form-group" style={styles.formGroup}>
-                        <label style={styles.formLabel}>MAX USES / REDEMPTIONS</label>
+                        <label style={styles.formLabel}>Max Uses</label>
                         <input
                           type="number"
                           min="1"
@@ -10496,9 +10516,6 @@ export default function RymonConnect() {
                           style={styles.keyInput}
                           required
                         />
-                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
-                          Each use creates 1 unique real account. Recommended: 1 use per person.
-                        </div>
                       </div>
 
                       {isOwner && (
@@ -10513,8 +10530,8 @@ export default function RymonConnect() {
                             gap: '10px'
                           }}
                         >
-                          <div style={{ fontSize: '11px', fontWeight: 800, color: '#c4b5fd', letterSpacing: '0.05em', textTransform: 'uppercase' }}>
-                            🛡️ Initial App &amp; Feature Access Upon Signup
+                          <div style={{ fontSize: '11px', fontWeight: 700, color: '#c4b5fd', letterSpacing: '0.02em' }}>
+                            Initial App Access
                           </div>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                             {(isRootOwner || isUserAllowedForApp(currentUser, PRIMARY_APP_NAME, securityPolicy, registeredApps)) && (
@@ -10526,10 +10543,10 @@ export default function RymonConnect() {
                                   padding: '6px 10px',
                                   borderRadius: '8px',
                                   fontSize: '11.5px',
-                                  fontWeight: 700,
+                                  fontWeight: 600,
                                   cursor: 'pointer',
-                                  background: refAllowPrimaryApp ? 'rgba(249, 115, 22, 0.16)' : 'rgba(255,255,255,0.04)',
-                                  border: refAllowPrimaryApp ? '1px solid rgba(249, 115, 22, 0.45)' : '1px solid rgba(255,255,255,0.08)',
+                                  background: refAllowPrimaryApp ? 'rgba(249, 115, 22, 0.14)' : 'rgba(255,255,255,0.04)',
+                                  border: refAllowPrimaryApp ? '1px solid rgba(249, 115, 22, 0.42)' : '1px solid rgba(255,255,255,0.08)',
                                   color: refAllowPrimaryApp ? '#fb923c' : '#94a3b8'
                                 }}
                               >
@@ -10539,7 +10556,7 @@ export default function RymonConnect() {
                                   onChange={(e) => setRefAllowPrimaryApp(e.target.checked)}
                                   style={{ accentColor: '#fb923c' }}
                                 />
-                                🎮 external kernal
+                                external kernal
                               </label>
                             )}
                             {(isRootOwner || Boolean(currentUser?.permissions?.allow_custom_apps)) && (
@@ -10551,10 +10568,10 @@ export default function RymonConnect() {
                                   padding: '6px 10px',
                                   borderRadius: '8px',
                                   fontSize: '11.5px',
-                                  fontWeight: 700,
+                                  fontWeight: 600,
                                   cursor: 'pointer',
-                                  background: refAllowAllCustom ? 'rgba(5, 223, 114, 0.16)' : 'rgba(255,255,255,0.04)',
-                                  border: refAllowAllCustom ? '1px solid rgba(5, 223, 114, 0.45)' : '1px solid rgba(255,255,255,0.08)',
+                                  background: refAllowAllCustom ? 'rgba(5, 223, 114, 0.14)' : 'rgba(255,255,255,0.04)',
+                                  border: refAllowAllCustom ? '1px solid rgba(5, 223, 114, 0.42)' : '1px solid rgba(255,255,255,0.08)',
                                   color: refAllowAllCustom ? '#05df72' : '#94a3b8'
                                 }}
                               >
@@ -10564,7 +10581,7 @@ export default function RymonConnect() {
                                   onChange={(e) => setRefAllowAllCustom(e.target.checked)}
                                   style={{ accentColor: '#05df72' }}
                                 />
-                                ✨ All Custom Apps
+                                All Custom Apps
                               </label>
                             )}
                             {!(refAllowAllCustom && (isRootOwner || Boolean(currentUser?.permissions?.allow_custom_apps))) &&
@@ -10620,7 +10637,7 @@ export default function RymonConnect() {
                                 onChange={(e) => setRefCanGenerate(e.target.checked)}
                                 style={{ accentColor: '#05df72' }}
                               />
-                              🔑 Can Generate Keys
+                              Can Generate Keys
                             </label>
                             <RymonSelect
                               value={refTrialMode}
@@ -10638,9 +10655,10 @@ export default function RymonConnect() {
                       <button
                         type="submit"
                         disabled={refCreating}
-                        style={{ ...styles.submitBtn, marginTop: '16px' }}
+                        className="sg-cta-glow"
+                        style={{ ...styles.submitBtn, marginTop: '12px' }}
                       >
-                        {refCreating ? 'CREATING INVITE CODE...' : `🎟️ GENERATE ${refSubDays}D INVITE CODE`}
+                        {refCreating ? 'Creating...' : `Create ${refSubDays}D Invite`}
                       </button>
                     </form>
                   </div>
@@ -10650,13 +10668,13 @@ export default function RymonConnect() {
                     <div style={styles.cardHeader}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
                         <div>
-                          <h3 style={{ margin: 0, fontSize: '18px', color: '#f8fafc' }}>Active Referral Codes ({referralList.length})</h3>
+                          <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#f8fafc' }}>Active Codes ({referralList.length})</h3>
                         </div>
                         <button
                           onClick={() => fetchReferralCodes(currentUser).then(setReferralList)}
-                          style={{ ...styles.chipBtn, fontSize: '11px' }}
+                          style={{ ...styles.chipBtn, fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                         >
-                          🔄 Refresh
+                          <IconRefresh size={12} /> Refresh
                         </button>
                       </div>
                     </div>
@@ -11855,8 +11873,8 @@ curl -X POST "https://greenvest.shop/connect" \\
                               }}
                               style={{ ...styles.selectInput, width: '100%' }}
                             >
-                              <option value="strict">🔒 Strict (vLatest+ Required, Block Old)</option>
-                              <option value="optional">🟢 Optional (Hint Only)</option>
+                              <option value="strict">Strict (Block older builds)</option>
+                              <option value="optional">Optional (Allow older builds)</option>
                             </RymonSelect>
                           </div>
 
@@ -13405,7 +13423,7 @@ curl -X POST "https://greenvest.shop/connect" \\
 
                       <form onSubmit={handleAddNewApp} style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
                         <div style={styles.formGroup}>
-                          <label htmlFor="new-app-name" style={styles.formLabel}>APPLICATION / GAME NAME *</label>
+                          <label htmlFor="new-app-name" style={styles.formLabel}>App Name</label>
                           <input
                             id="new-app-name"
                             type="text"
@@ -13418,7 +13436,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                         </div>
 
                         <div style={styles.formGroup}>
-                          <label htmlFor="new-app-package" style={styles.formLabel}>PACKAGE IDENTIFIER (OPTIONAL)</label>
+                          <label htmlFor="new-app-package" style={styles.formLabel}>Package ID</label>
                           <input
                             id="new-app-package"
                             type="text"
@@ -13431,7 +13449,7 @@ curl -X POST "https://greenvest.shop/connect" \\
 
                         <div className="sg-form-grid-2col" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                           <div style={styles.formGroup}>
-                            <label htmlFor="new-app-version" style={styles.formLabel}>INITIAL VERSION *</label>
+                            <label htmlFor="new-app-version" style={styles.formLabel}>Initial Version</label>
                             <input
                               id="new-app-version"
                               type="text"
@@ -13444,21 +13462,21 @@ curl -X POST "https://greenvest.shop/connect" \\
                             />
                           </div>
                           <div style={styles.formGroup}>
-                            <label htmlFor="new-app-version-mode" style={styles.formLabel}>VERSION POLICY</label>
+                            <label htmlFor="new-app-version-mode" style={styles.formLabel}>Version Mode</label>
                             <RymonSelect
                               id="new-app-version-mode"
                               value={newAppVersionMode}
                               onChange={(e) => setNewAppVersionMode(e.target.value as 'strict' | 'optional')}
                               style={styles.selectInput}
                             >
-                              <option value="strict">🔒 Strict (vLatest+ Required, Block Old)</option>
-                              <option value="optional">🟢 Optional (Hint Only)</option>
+                              <option value="strict">Strict (Block older builds)</option>
+                              <option value="optional">Optional (Allow older builds)</option>
                             </RymonSelect>
                           </div>
                         </div>
 
                         <div style={styles.formGroup}>
-                          <label htmlFor="new-app-platform" style={styles.formLabel}>TARGET PLATFORM</label>
+                          <label htmlFor="new-app-platform" style={styles.formLabel}>Platform</label>
                           <RymonSelect
                             id="new-app-platform"
                             value={newAppPlatform}
@@ -13497,7 +13515,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                         </div>
 
                         <div style={styles.formGroup}>
-                          <label htmlFor="new-app-desc" style={styles.formLabel}>DESCRIPTION (OPTIONAL)</label>
+                          <label htmlFor="new-app-desc" style={styles.formLabel}>Description</label>
                           <input
                             id="new-app-desc"
                             type="text"
@@ -13532,26 +13550,18 @@ curl -X POST "https://greenvest.shop/connect" \\
                             cursor: appsLoading ? 'not-allowed' : 'pointer'
                           }}
                         >
-                          {appsLoading ? 'REGISTERING IN RYMON CLOUD...' : '➕ Register Application to Ecosystem'}
+                          {appsLoading ? 'Registering...' : 'Register Application'}
                         </button>
                       </form>
                     </div>
 
                     {/* Security & Isolation Summary Card */}
-                    <div className="sg-management-card" style={{ ...styles.managementCard, padding: '18px 20px' }}>
-                      <div style={{ fontSize: '14px', fontWeight: 800, color: '#f8fafc', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span>🛡️</span> Security &amp; Key Isolation Architecture
+                    <div className="sg-management-card" style={{ ...styles.managementCard, padding: '16px 18px' }}>
+                      <div style={{ fontSize: '13px', fontWeight: 700, color: '#f8fafc', marginBottom: '6px' }}>
+                        App Isolation
                       </div>
-                      <div style={{ fontSize: '12px', color: '#94a3b8', lineHeight: '1.7' }}>
-                        <p style={{ margin: '0 0 8px 0' }}>
-                          • <strong>Strict Cross-App Isolation:</strong> If a key is issued for <strong>external kernal</strong>, any attempt to use it on <strong>Tool X</strong> or other apps will be rejected with an <em>App Mismatch</em> error.
-                        </p>
-                        <p style={{ margin: '0 0 8px 0' }}>
-                          • <strong>Pure KeyAuth Architecture:</strong> Custom apps only perform license authentication, HWID lock, and expiration checks. Zero ESP, aimbot, or streamer remote overhead.
-                        </p>
-                        <p style={{ margin: '0' }}>
-                          • <strong>Owner Role Restrictions:</strong> Owners can restrict whether Admins or Resellers are allowed to mint custom app keys, restrict maximum device bindings (anti-sharing), and control bulk batch limits.
-                        </p>
+                      <div style={{ fontSize: '12px', color: '#8b9bb0', lineHeight: '1.6' }}>
+                        Keys are scoped strictly to their assigned app. HWID locking, version checks, and role limits apply independently per application.
                       </div>
                     </div>
                   </div>
@@ -13565,12 +13575,12 @@ curl -X POST "https://greenvest.shop/connect" \\
                         <h3
                           ref={sdkSectionHeadingRef}
                           tabIndex={-1}
-                          style={{ margin: 0, fontSize: '18px', color: '#f8fafc', outline: 'none' }}
+                          style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#f8fafc', outline: 'none' }}
                         >
-                          Connect Gateway SDK &amp; Code Snippets
+                          SDK Snippets
                         </h3>
-                        <div style={{ fontSize: '13px', color: '#94a3b8', marginTop: '2px' }}>
-                          Plug-and-play code snippets for <strong>{selectedSnippetApp?.name || PRIMARY_APP_NAME}</strong>. Drop into your project to authenticate keys in seconds.
+                        <div style={{ fontSize: '12px', color: '#8b9bb0', marginTop: '2px' }}>
+                          {selectedSnippetApp?.name || PRIMARY_APP_NAME} · greenvest.shop/connect
                         </div>
                       </div>
 
@@ -13819,23 +13829,23 @@ else:
                   {/* Header Banner */}
                   <div className="sg-banner-row" style={styles.bannerRow}>
                     <div>
-                      <h2 style={styles.pageTitle}>KeyAuth License Portal</h2>
-                      <div style={{ fontSize: '13px', color: '#94a3b8', marginTop: '2px' }}>
-                        Real-time license validity, hardware binding (HWID), and client integration details.
+                      <h2 style={styles.pageTitle}>License Portal</h2>
+                      <div style={{ fontSize: '12.5px', color: '#8b9bb0', marginTop: '2px' }}>
+                        Status, expiry, and device binding.
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                       <span style={{
-                        padding: '6px 12px',
-                        borderRadius: '8px',
-                        background: isPaused ? 'rgba(255, 183, 0, 0.15)' : isExpired ? 'rgba(239, 68, 68, 0.15)' : isWaiting ? 'rgba(234, 179, 8, 0.15)' : 'rgba(5, 223, 114, 0.15)',
-                        border: `1px solid ${isPaused ? '#ffb700' : isExpired ? '#ef4444' : isWaiting ? '#eab308' : '#05df72'}`,
-                        color: isPaused ? '#ffb700' : isExpired ? '#ef4444' : isWaiting ? '#eab308' : '#05df72',
-                        fontSize: '12px',
-                        fontWeight: 900,
-                        letterSpacing: '0.5px'
+                        padding: '5px 11px',
+                        borderRadius: '999px',
+                        background: isPaused ? 'rgba(255, 183, 0, 0.12)' : isExpired ? 'rgba(239, 68, 68, 0.12)' : isWaiting ? 'rgba(234, 179, 8, 0.12)' : 'rgba(5, 223, 114, 0.12)',
+                        border: `1px solid ${isPaused ? 'rgba(255, 183, 0, 0.45)' : isExpired ? 'rgba(239, 68, 68, 0.45)' : isWaiting ? 'rgba(234, 179, 8, 0.45)' : 'rgba(5, 223, 114, 0.45)'}`,
+                        color: isPaused ? '#ffb700' : isExpired ? '#f87171' : isWaiting ? '#eab308' : '#05df72',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        letterSpacing: '0.05em'
                       }}>
-                        {isPaused ? '⏸️ PAUSED' : isExpired ? '🔴 EXPIRED' : isWaiting ? '⏳ UNUSED (WAITING)' : '🟢 ACTIVE & ONLINE'}
+                        {isPaused ? 'PAUSED' : isExpired ? 'EXPIRED' : isWaiting ? 'UNUSED' : 'ACTIVE'}
                       </span>
                     </div>
                   </div>
@@ -16152,23 +16162,24 @@ const styles: Record<string, React.CSSProperties> = {
     gap: '6px'
   },
   formLabel: {
-    fontSize: '11px',
+    fontSize: '11.5px',
     fontWeight: 600,
-    color: '#94a3b8',
-    letterSpacing: '0.04em'
+    color: '#9fb0c4',
+    letterSpacing: '0.015em'
   },
   keyInput: {
-    padding: '11px 14px',
-    backgroundColor: 'rgba(5, 3, 11, 0.76)',
-    border: '1px solid rgba(255, 255, 255, 0.12)',
-    borderRadius: '9px',
+    padding: '10px 13px',
+    backgroundColor: 'rgba(6, 5, 13, 0.86)',
+    border: '1px solid rgba(255, 255, 255, 0.11)',
+    borderTopColor: 'rgba(255, 255, 255, 0.2)',
+    borderRadius: '11px',
     color: '#f8fafc',
     fontSize: '13.5px',
     outline: 'none',
     boxSizing: 'border-box',
     width: '100%',
     minHeight: '44px',
-    transition: 'border-color 0.15s ease, box-shadow 0.15s ease'
+    transition: 'border-color 0.18s ease, box-shadow 0.18s ease'
   },
   selectInput: {
     padding: '11px 14px',
