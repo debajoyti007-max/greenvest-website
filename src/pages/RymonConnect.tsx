@@ -113,6 +113,7 @@ import {
 import RymonAnimatedLogo from '../components/RymonAnimatedLogo'
 import CyberCoreCanvas from '../components/CyberCoreCanvas'
 import ThemePopupSwitcher from '../components/ThemePopupSwitcher'
+import RymonSelect from '../components/RymonSelect'
 import {
   AnimatedCounter,
   AudioWaveformBars,
@@ -6928,7 +6929,7 @@ export default function RymonConnect() {
                             {isOwner ? 'Select Admin or Reseller' : 'Select Your Downline Reseller'}{' '}
                             <span style={{ color: '#ef4444' }}>*</span>
                           </label>
-                          <select
+                          <RymonSelect
                             value={topUpTargetUser}
                             onChange={(e) => setTopUpTargetUser(e.target.value)}
                             style={styles.selectInput}
@@ -6947,7 +6948,7 @@ export default function RymonConnect() {
                                   @{u.username} ({String(u.role || 'user').toUpperCase()} • Bal: ₹{Number(u.balance || 0).toLocaleString('en-IN')})
                                 </option>
                               ))}
-                          </select>
+                          </RymonSelect>
                         </div>
 
                         <div style={styles.formGroup}>
@@ -7150,7 +7151,7 @@ export default function RymonConnect() {
                             )}
                           </div>
 
-                          <select
+                          <RymonSelect
                             value={isCustomAppMode ? '__CUSTOM__' : genGame}
                             onChange={(e) => {
                               const val = e.target.value
@@ -7182,7 +7183,7 @@ export default function RymonConnect() {
                             {isRootOwner && (
                               <option value="__CUSTOM__">➕ Add / Type New Custom Game...</option>
                             )}
-                          </select>
+                          </RymonSelect>
 
                           {/* Custom App Name Input on Click (Root Owner Only) */}
                           {isCustomAppMode && isRootOwner && (
@@ -7278,7 +7279,7 @@ export default function RymonConnect() {
 
                         <div style={styles.formGroup}>
                           <label style={styles.formLabel}>PLAN DURATION</label>
-                          <select
+                          <RymonSelect
                             value={genDuration}
                             onChange={(e) => setGenDuration(e.target.value)}
                             style={styles.selectInput}
@@ -7291,7 +7292,7 @@ export default function RymonConnect() {
                             <option value="7 Days">7 Days (₹{effectiveUserPrices['7 Days'] ?? 100})</option>
                             <option value="15 Days">15 Days (₹{effectiveUserPrices['15 Days'] ?? 180})</option>
                             <option value="30 Days">30 Days (₹{effectiveUserPrices['30 Days'] ?? 350})</option>
-                          </select>
+                          </RymonSelect>
                         </div>
                       </div>
 
@@ -7300,7 +7301,7 @@ export default function RymonConnect() {
                           <label style={styles.formLabel}>
                             QUANTITY (MAX {currentUserLimits.maxBulk} / BATCH)
                           </label>
-                          <select
+                          <RymonSelect
                             value={Math.min(genQuantity, currentUserLimits.maxBulk)}
                             onChange={(e) => setGenQuantity(Math.min(currentUserLimits.maxBulk, Math.max(1, parseInt(e.target.value) || 1)))}
                             style={styles.selectInput}
@@ -7312,7 +7313,7 @@ export default function RymonConnect() {
                                   {q === 1 ? '1 Key (Single)' : `${q} Keys (${q >= 20 ? 'Stock Pack' : 'Bulk Pack'})`}
                                 </option>
                               ))}
-                          </select>
+                          </RymonSelect>
                         </div>
 
                         <div style={styles.formGroup}>
@@ -7545,7 +7546,7 @@ export default function RymonConnect() {
                   <div className="sg-keys-filter-controls" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
 
                     {(isOwner || isAdmin) && (
-                      <select
+                      <RymonSelect
                         value={keyCreatorFilter}
                         onChange={(e) => setKeyCreatorFilter(e.target.value)}
                         style={{
@@ -7561,9 +7562,9 @@ export default function RymonConnect() {
                             @{creator}
                           </option>
                         ))}
-                      </select>
+                      </RymonSelect>
                     )}
-                    <select
+                    <RymonSelect
                       value={keyGameFilter}
                       onChange={(e) => setKeyGameFilter(e.target.value)}
                       style={{
@@ -7586,7 +7587,7 @@ export default function RymonConnect() {
                             {g}
                           </option>
                         ))}
-                    </select>
+                    </RymonSelect>
                     <div className="sg-search-box" style={styles.searchBox}>
                       <input
                         type="text"
@@ -9168,7 +9169,7 @@ export default function RymonConnect() {
                       <label style={styles.formLabel}>
                         Target Scope / User <span style={{ color: '#ef4444' }}>*</span>
                       </label>
-                      <select
+                      <RymonSelect
                         value={targetDeleteUser}
                         onChange={(e) => setTargetDeleteUser(e.target.value)}
                         style={styles.selectInput}
@@ -9188,14 +9189,14 @@ export default function RymonConnect() {
                               @{u.username} ({u.role} • {u.count} key{u.count === 1 ? '' : 's'})
                             </option>
                           ))}
-                      </select>
+                      </RymonSelect>
                     </div>
 
                     <div style={{ ...styles.formGroup, marginTop: '16px' }}>
                       <label style={styles.formLabel}>
                         Key Type to Purge <span style={{ color: '#ef4444' }}>*</span>
                       </label>
-                      <select
+                      <RymonSelect
                         value={deleteKeyType}
                         onChange={(e) => setDeleteKeyType(e.target.value as any)}
                         style={styles.selectInput}
@@ -9213,7 +9214,7 @@ export default function RymonConnect() {
                               : `💥 ALL Keys Including Active (${deleteScopeStats.total} total — Root Owner Only)`}
                           </option>
                         )}
-                      </select>
+                      </RymonSelect>
                     </div>
 
                     <button
@@ -9258,7 +9259,7 @@ export default function RymonConnect() {
                       <label style={styles.formLabel}>
                         Select License Key <span style={{ color: '#ef4444' }}>*</span>
                       </label>
-                      <select
+                      <RymonSelect
                         value={targetExtendKey}
                         onChange={(e) => setTargetExtendKey(e.target.value)}
                         style={styles.selectInput}
@@ -9286,14 +9287,14 @@ export default function RymonConnect() {
                             {k.license_key} ({k.game} • {k.plan_duration} • @{k.creator_username} • {k.devices_max || 1} Dev)
                           </option>
                         ))}
-                      </select>
+                      </RymonSelect>
                     </div>
 
                     <div style={{ ...styles.formGroup, marginTop: '16px' }}>
                       <label style={styles.formLabel}>
                         Days to Add <span style={{ color: '#ef4444' }}>*</span>
                       </label>
-                      <select
+                      <RymonSelect
                         value={extendAmount}
                         onChange={(e) => setExtendAmount(Math.min(30, Math.max(1, parseInt(e.target.value) || 1)))}
                         style={styles.selectInput}
@@ -9303,7 +9304,7 @@ export default function RymonConnect() {
                         <option value="7">7 Days</option>
                         <option value="15">15 Days</option>
                         <option value="30">30 Days</option>
-                      </select>
+                      </RymonSelect>
                     </div>
 
                     {/* Live Extension Cost Preview */}
@@ -9440,7 +9441,7 @@ export default function RymonConnect() {
                       <form onSubmit={handleSaveGlobalDefaultPrices} style={{ marginTop: '14px' }}>
                         <div style={{ ...styles.formGroup, marginBottom: '12px' }}>
                           <label style={styles.formLabel}>RATE TARGET (GLOBAL OR SPECIFIC APP)</label>
-                          <select
+                          <RymonSelect
                             value={pricingAppTarget}
                             disabled={pricingBusy}
                             onChange={(e) => handleSelectPricingAppTarget(e.target.value)}
@@ -9455,7 +9456,7 @@ export default function RymonConnect() {
                                 </option>
                               )
                             })}
-                          </select>
+                          </RymonSelect>
                         </div>
 
                         <div className="sg-form-grid-2col" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '12px' }}>
@@ -9531,7 +9532,7 @@ export default function RymonConnect() {
                       {permittedGenApps.length > 0 && (
                         <div style={{ ...styles.formGroup, marginTop: '12px' }}>
                           <label style={styles.formLabel}>INSPECT RATES BY APPLICATION</label>
-                          <select
+                          <RymonSelect
                             value={pricingAppTarget && permittedGenApps.some((a) => a.name.toLowerCase() === pricingAppTarget.toLowerCase()) ? pricingAppTarget : permittedGenApps[0].name}
                             onChange={(e) => setPricingAppTarget(e.target.value)}
                             style={styles.selectInput}
@@ -9541,7 +9542,7 @@ export default function RymonConnect() {
                                 {app.icon || '🎮'} {app.name}
                               </option>
                             ))}
-                          </select>
+                          </RymonSelect>
                         </div>
                       )}
 
@@ -9609,7 +9610,7 @@ export default function RymonConnect() {
                           <label style={styles.formLabel}>
                             TARGET {isOwner ? 'ADMIN / RESELLER' : 'RESELLER'} <span style={{ color: '#fde047' }}>*</span>
                           </label>
-                          <select
+                          <RymonSelect
                             value={targetPriceUser}
                             onChange={(e) => handleSelectTargetPriceUser(e.target.value, targetPriceAppScope)}
                             style={styles.selectInput}
@@ -9632,12 +9633,12 @@ export default function RymonConnect() {
                                   </option>
                                 )
                               })}
-                          </select>
+                          </RymonSelect>
                         </div>
 
                         <div style={styles.formGroup}>
                           <label style={styles.formLabel}>APPLICATION SCOPE</label>
-                          <select
+                          <RymonSelect
                             value={targetPriceAppScope}
                             onChange={(e) => handleSelectTargetPriceUser(targetPriceUser, e.target.value)}
                             style={styles.selectInput}
@@ -9648,7 +9649,7 @@ export default function RymonConnect() {
                                 {app.icon || '🎮'} {app.name} Only
                               </option>
                             ))}
-                          </select>
+                          </RymonSelect>
                         </div>
                       </div>
 
@@ -9956,7 +9957,7 @@ export default function RymonConnect() {
                             Limits how many device HWIDs a Reseller key can bind (forces single device per license)
                           </div>
                         </div>
-                        <select
+                        <RymonSelect
                           value={securityPolicy.reseller_max_devices_limit ?? 1}
                           onChange={(e) =>
                             handleSaveSecurityPolicy({
@@ -9975,7 +9976,7 @@ export default function RymonConnect() {
                           <option value={2}>2 Devices Max</option>
                           <option value={5}>5 Devices Max</option>
                           <option value={300}>300 Devices (Unlimited Multi-Device)</option>
-                        </select>
+                        </RymonSelect>
                       </div>
 
                       <div className="sg-setting-row sg-setting-select-row" style={styles.settingToggleRow}>
@@ -9985,7 +9986,7 @@ export default function RymonConnect() {
                             Maximum quantity of keys a Reseller can generate in a single batch
                           </div>
                         </div>
-                        <select
+                        <RymonSelect
                           value={securityPolicy.reseller_max_bulk_limit ?? 10}
                           onChange={(e) =>
                             handleSaveSecurityPolicy({
@@ -10005,7 +10006,7 @@ export default function RymonConnect() {
                           <option value={10}>10 Keys (Standard Pack)</option>
                           <option value={20}>20 Keys (Reseller Stock)</option>
                           <option value={50}>50 Keys (Mega Stock)</option>
-                        </select>
+                        </RymonSelect>
                       </div>
 
                     </div>
@@ -10052,7 +10053,7 @@ export default function RymonConnect() {
                             Controls how many times end-customers can unbind their key on greenvest.shop per 24 hours without contacting a seller
                           </div>
                         </div>
-                        <select
+                        <RymonSelect
                           value={securityPolicy.client_hwid_limit_per_day ?? 1}
                           onChange={(e) => {
                             const val = parseInt(e.target.value)
@@ -10073,7 +10074,7 @@ export default function RymonConnect() {
                           <option value={1}>1 Reset / Day / Key (Strict &amp; Recommended)</option>
                           <option value={2}>2 Resets / Day / Key</option>
                           <option value={3}>3 Resets / Day / Key</option>
-                        </select>
+                        </RymonSelect>
                       </div>
 
                       <div className="sg-setting-row sg-setting-select-row" style={styles.settingToggleRow}>
@@ -10083,7 +10084,7 @@ export default function RymonConnect() {
                             Prevents Resellers from resetting 1 key across multiple buyers all day (Owner &amp; Admin remain unlimited)
                           </div>
                         </div>
-                        <select
+                        <RymonSelect
                           value={securityPolicy.reseller_hwid_limit_per_day >= 999 ? 0 : securityPolicy.reseller_hwid_limit_per_day}
                           onChange={(e) =>
                             handleSaveSecurityPolicy({
@@ -10103,7 +10104,7 @@ export default function RymonConnect() {
                           <option value={3}>3 Resets / Day / Key</option>
                           <option value={5}>5 Resets / Day / Key</option>
                           <option value={0}>Unlimited Resets</option>
-                        </select>
+                        </RymonSelect>
                       </div>
 
                       {/* Section: Reseller Subscription Rules */}
@@ -10621,7 +10622,7 @@ export default function RymonConnect() {
                               />
                               🔑 Can Generate Keys
                             </label>
-                            <select
+                            <RymonSelect
                               value={refTrialMode}
                               onChange={(e) => setRefTrialMode(e.target.value as 'inherit' | 'allow' | 'deny')}
                               style={{ ...styles.selectInput, width: 'auto', padding: '5px 10px', fontSize: '11.5px' }}
@@ -10629,7 +10630,7 @@ export default function RymonConnect() {
                               <option value="inherit">Trial (2H): Inherit Role</option>
                               <option value="allow">Trial (2H): Allow</option>
                               <option value="deny">Trial (2H): Deny</option>
-                            </select>
+                            </RymonSelect>
                           </div>
                         </div>
                       )}
@@ -11845,7 +11846,7 @@ curl -X POST "https://greenvest.shop/connect" \\
 
                           <div>
                             <label htmlFor="connect-custom-app-mode" style={styles.formLabel}>VERSION GATE</label>
-                            <select
+                            <RymonSelect
                               id="connect-custom-app-mode"
                               value={connectCustomAppMode}
                               onChange={(e) => {
@@ -11856,7 +11857,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                             >
                               <option value="strict">🔒 Strict (vLatest+ Required, Block Old)</option>
                               <option value="optional">🟢 Optional (Hint Only)</option>
-                            </select>
+                            </RymonSelect>
                           </div>
 
                           <button
@@ -12005,7 +12006,7 @@ curl -X POST "https://greenvest.shop/connect" \\
 
                           <div>
                             <label htmlFor="connect-version-rule" style={styles.formLabel}>ENFORCEMENT RULE</label>
-                            <select
+                            <RymonSelect
                               id="connect-version-rule"
                               value={connectDraftMode}
                               onChange={(e) => setConnectDraftMode(e.target.value as KeyAuthVersionMode)}
@@ -12014,7 +12015,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                               <option value="strict">🔒 Strict (vLatest+ Required, Block Old)</option>
                               <option value="minimum">🟡 Minimum (vMin+ Required)</option>
                               <option value="optional">🟢 Optional (No Version Block)</option>
-                            </select>
+                            </RymonSelect>
                           </div>
 
                           {connectDraftMode === 'minimum' && (
@@ -13444,7 +13445,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                           </div>
                           <div style={styles.formGroup}>
                             <label htmlFor="new-app-version-mode" style={styles.formLabel}>VERSION POLICY</label>
-                            <select
+                            <RymonSelect
                               id="new-app-version-mode"
                               value={newAppVersionMode}
                               onChange={(e) => setNewAppVersionMode(e.target.value as 'strict' | 'optional')}
@@ -13452,13 +13453,13 @@ curl -X POST "https://greenvest.shop/connect" \\
                             >
                               <option value="strict">🔒 Strict (vLatest+ Required, Block Old)</option>
                               <option value="optional">🟢 Optional (Hint Only)</option>
-                            </select>
+                            </RymonSelect>
                           </div>
                         </div>
 
                         <div style={styles.formGroup}>
                           <label htmlFor="new-app-platform" style={styles.formLabel}>TARGET PLATFORM</label>
-                          <select
+                          <RymonSelect
                             id="new-app-platform"
                             value={newAppPlatform}
                             onChange={(e) => setNewAppPlatform(e.target.value)}
@@ -13468,7 +13469,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                             <option value="PC Windows x64 (EXE / DLL)">PC Windows x64 (EXE / DLL)</option>
                             <option value="iOS (IPA)">iOS (IPA)</option>
                             <option value="Cross-Platform / Script">Cross-Platform / Script</option>
-                          </select>
+                          </RymonSelect>
                         </div>
 
                         <div style={styles.formGroup}>
@@ -14155,7 +14156,7 @@ else:
                 <label style={styles.formLabel}>
                   SELECT DURATION TO ADD (MAX 30 DAYS CAP) <span style={{ color: '#ef4444' }}>*</span>
                 </label>
-                <select
+                <RymonSelect
                   value={bulkExtendDays}
                   onChange={(e) => setBulkExtendDays(Math.min(30, Math.max(1, parseInt(e.target.value) || 1)))}
                   style={styles.selectInput}
@@ -14166,7 +14167,7 @@ else:
                   <option value={7}>7 Days (+7d per key)</option>
                   <option value={15}>15 Days (+15d per key)</option>
                   <option value={30}>30 Days (Max Cap)</option>
-                </select>
+                </RymonSelect>
               </div>
 
               <div
@@ -14301,7 +14302,7 @@ else:
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <div>
                   <label style={styles.formLabel}>STATUS &amp; KILLSWITCH</label>
-                  <select
+                  <RymonSelect
                     value={editAppStatus}
                     onChange={(e) => setEditAppStatus(e.target.value as any)}
                     style={{ ...styles.selectInput, width: '100%' }}
@@ -14309,12 +14310,12 @@ else:
                     <option value="ACTIVE">🟢 ONLINE (Accept all valid logins)</option>
                     <option value="MAINTENANCE">🛑 MAINTENANCE (Emergency Killswitch - Block all logins)</option>
                     <option value="INACTIVE">⚪ DISABLED</option>
-                  </select>
+                  </RymonSelect>
                 </div>
 
                 <div>
                   <label style={styles.formLabel}>KEYAUTH VERSION POLICY (PER-APP ISOLATED)</label>
-                  <select
+                  <RymonSelect
                     value={editAppVersionMode}
                     onChange={(e) => setEditAppVersionMode(e.target.value as KeyAuthVersionMode | 'inherit')}
                     style={{ ...styles.selectInput, width: '100%' }}
@@ -14325,7 +14326,7 @@ else:
                     <option value="optional">🟢 Allow Old + New (Optional Update Only)</option>
                     <option value="minimum">🟡 Allow Range &gt;= Min Version (Run Old + New Together)</option>
                     <option value="strict">🔴 Strict Latest Only (Block All Older Builds)</option>
-                  </select>
+                  </RymonSelect>
                   <div style={{ fontSize: '10.5px', color: '#64748b', marginTop: '3px' }}>
                     {editAppVersionMode === 'inherit'
                       ? `Follows Global Security Policy (${securityPolicy.apk_force_update ? `Min v${securityPolicy.apk_min_version || securityPolicy.apk_latest_version}` : 'Optional'}, Latest v${securityPolicy.apk_latest_version}).`
@@ -15720,7 +15721,7 @@ else:
                 <div className="sg-form-grid-2col" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                   <div>
                     <label style={styles.formLabel}>TRIAL KEYS (2 HOURS)</label>
-                    <select
+                    <RymonSelect
                       value={appPermTrialMode}
                       onChange={(e) => setAppPermTrialMode(e.target.value as 'inherit' | 'allow' | 'deny')}
                       style={{ ...styles.selectInput, width: '100%' }}
@@ -15728,11 +15729,11 @@ else:
                       <option value="inherit">🔄 Inherit Role Policy</option>
                       <option value="allow">✅ Force Allow (2H Trials)</option>
                       <option value="deny">🚫 Force Deny (No Trials)</option>
-                    </select>
+                    </RymonSelect>
                   </div>
                   <div>
                     <label style={styles.formLabel}>MAX DEVICES PER KEY</label>
-                    <select
+                    <RymonSelect
                       value={appPermDevicesMode === 'inherit' ? 'inherit' : String(appPermDevicesMax)}
                       onChange={(e) => {
                         if (e.target.value === 'inherit') {
@@ -15751,13 +15752,13 @@ else:
                       <option value="5">📱 Up to 5 Devices</option>
                       <option value="10">📱 Up to 10 Devices</option>
                       <option value="50">📱 Up to 50 Devices</option>
-                    </select>
+                    </RymonSelect>
                   </div>
                 </div>
 
                 <div>
                   <label style={styles.formLabel}>MAX BULK BATCH LIMIT (KEYS / GENERATION)</label>
-                  <select
+                  <RymonSelect
                     value={appPermBulkMode === 'inherit' ? 'inherit' : String(appPermBulkMax)}
                     onChange={(e) => {
                       if (e.target.value === 'inherit') {
@@ -15775,7 +15776,7 @@ else:
                     <option value="10">10 Keys / batch</option>
                     <option value="20">20 Keys / batch</option>
                     <option value="50">50 Keys / batch</option>
-                  </select>
+                  </RymonSelect>
                 </div>
               </div>
 

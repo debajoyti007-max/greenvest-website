@@ -737,6 +737,18 @@ input:focus, select:focus, textarea:focus {
   }
 }
 
+@media (max-width: 440px) {
+  .sg-brand-text-block {
+    display: none !important;
+  }
+  .sg-header-left {
+    flex: 0 0 auto !important;
+  }
+  .sg-header-right {
+    gap: 5px !important;
+  }
+}
+
 /* ULTRA-COMPACT MOBILE BREAKPOINT (360px - 400px) */
 @media (max-width: 400px) {
   .sg-top-header {
