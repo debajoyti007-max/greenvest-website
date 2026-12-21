@@ -21,7 +21,7 @@ import {
   compareSemVer,
   computeOlderSemVerSample,
   resolveEffectiveAppVersionPolicy,
-  isCanonicalFreeFireApp,
+  isCanonicalPrimaryApp,
   isUserAllowedForApp,
   getPermittedAppsForUser,
   formatUserAppAccessBadge,
@@ -907,9 +907,9 @@ describe('KeyAuth Multi-App Version Policy Resolution & Isolation', () => {
     assert.equal(compareSemVer('2.6.0', '2.5.9'), 1)
   })
 
-  test('Primary Free Fire MAX uses fallback policy only until explicit per-app version_mode is configured', () => {
+  test('Primary external kernal uses fallback policy only until explicit per-app version_mode is configured', () => {
     const legacyMinFf = resolveEffectiveAppVersionPolicy(
-      { id: 'ff_max', name: 'Free Fire MAX', version: '2.5.0' },
+      { id: 'external_kernal_qr5v', name: 'external kernal', version: '2.5.0' },
       { apk_force_update: true, apk_latest_version: '2.6.0', apk_min_version: '2.4.0' }
     )
     assert.equal(legacyMinFf.version, '2.6.0')
@@ -919,14 +919,14 @@ describe('KeyAuth Multi-App Version Policy Resolution & Isolation', () => {
     assert.equal(legacyMinFf.enforcedVersion, '2.4.0')
 
     const legacyStrictFf = resolveEffectiveAppVersionPolicy(
-      { id: 'ff_max', name: 'Free Fire MAX', version: '2.5.0' },
+      { id: 'external_kernal_qr5v', name: 'external kernal', version: '2.5.0' },
       { apk_force_update: true, apk_latest_version: '2.6.0', apk_min_version: '2.6.0' }
     )
     assert.equal(legacyStrictFf.versionMode, 'strict')
     assert.equal(legacyStrictFf.enforcedVersion, '2.6.0')
 
     const explicitMinFf = resolveEffectiveAppVersionPolicy(
-      { id: 'ff_max', name: 'Free Fire MAX', version: '2.7.0', min_version: '2.5.0', version_mode: 'minimum', force_update: true },
+      { id: 'external_kernal_qr5v', name: 'external kernal', version: '2.7.0', min_version: '2.5.0', version_mode: 'minimum', force_update: true },
       { apk_force_update: false, apk_latest_version: '2.5.0', apk_min_version: '2.4.0' }
     )
     assert.equal(explicitMinFf.version, '2.7.0')
@@ -986,7 +986,7 @@ describe('KeyAuth Multi-App Version Policy Resolution & Isolation', () => {
     )
   })
 
-  test('Newly added custom KeyAuth apps never inherit global Free Fire MAX apk_force_update', () => {
+  test('Newly added custom KeyAuth apps never inherit global external kernal apk_force_update', () => {
     const customApp = resolveEffectiveAppVersionPolicy(
       { id: 'tool_x', name: 'Tool X', version: '1.0.0' },
       { apk_force_update: true, apk_latest_version: '2.6.0', apk_min_version: '2.5.0' }
@@ -996,7 +996,7 @@ describe('KeyAuth Multi-App Version Policy Resolution & Isolation', () => {
     assert.equal(customApp.forceUpdate, false)
 
     const explicitMinNoAppMin = resolveEffectiveAppVersionPolicy(
-      { id: 'ff_max', name: 'Free Fire MAX', version: '3.0.0', version_mode: 'minimum' },
+      { id: 'external_kernal_qr5v', name: 'external kernal', version: '3.0.0', version_mode: 'minimum' },
       { apk_force_update: true, apk_latest_version: '3.0.0', apk_min_version: '1.0.0' }
     )
     assert.equal(explicitMinNoAppMin.minVersion, '3.0.0')
@@ -1007,35 +1007,35 @@ describe('KeyAuth Multi-App Version Policy Resolution & Isolation', () => {
 // 15. Granular Per-App Access, Capability Limits & Per-App Pricing
 describe('Granular Per-App Access, Capability Limits & App Pricing', () => {
   const sampleApps = [
-    { id: 'ff_max', name: 'Free Fire MAX', status: 'ACTIVE', icon: '🔥' },
+    { id: 'external_kernal_qr5v', name: 'external kernal', status: 'ACTIVE', icon: '🔥' },
     { id: 'tool_x', name: 'Tool X', status: 'ACTIVE', icon: '🛠️' },
-    { id: 'ff_custom', name: 'Free Fire Custom', status: 'ACTIVE', icon: '🎯' },
+    { id: 'ff_custom', name: 'external kernal Custom', status: 'ACTIVE', icon: '🎯' },
     { id: 'offline_mod', name: 'Offline Mod', status: 'MAINTENANCE', icon: '⚠️' }
   ]
 
-  test('isCanonicalFreeFireApp rejects substring bypasses like Free Fire Custom', () => {
-    assert.equal(isCanonicalFreeFireApp('Free Fire MAX'), true)
-    assert.equal(isCanonicalFreeFireApp('ff_max'), true)
-    assert.equal(isCanonicalFreeFireApp('Free Fire Custom'), false)
-    assert.equal(isCanonicalFreeFireApp('Tool X'), false)
+  test('isCanonicalPrimaryApp rejects substring bypasses like external kernal Custom', () => {
+    assert.equal(isCanonicalPrimaryApp('external kernal'), true)
+    assert.equal(isCanonicalPrimaryApp('external_kernal_qr5v'), true)
+    assert.equal(isCanonicalPrimaryApp('external kernal Custom'), false)
+    assert.equal(isCanonicalPrimaryApp('Tool X'), false)
   })
 
-  test('Reseller can be restricted to Tool X only with Free Fire MAX revoked', () => {
+  test('Reseller can be restricted to Tool X only with external kernal revoked', () => {
     const sellerToolOnly = {
       username: 'seller_a',
       role: 'reseller',
       permissions: {
         app_access_explicit: true,
-        allow_ff_max: false,
+        allow_primary_app: false,
         allow_custom_apps: false,
         allowed_apps: ['Tool X']
       }
     }
     const policy = { allow_admin_custom_apps: true, allow_reseller_custom_apps: false }
 
-    assert.equal(isUserAllowedForApp(sellerToolOnly, 'Free Fire MAX', policy, sampleApps), false)
+    assert.equal(isUserAllowedForApp(sellerToolOnly, 'external kernal', policy, sampleApps), false)
     assert.equal(isUserAllowedForApp(sellerToolOnly, 'Tool X', policy, sampleApps), true)
-    assert.equal(isUserAllowedForApp(sellerToolOnly, 'Free Fire Custom', policy, sampleApps), false)
+    assert.equal(isUserAllowedForApp(sellerToolOnly, 'external kernal Custom', policy, sampleApps), false)
     assert.equal(isUserAllowedForApp(sellerToolOnly, 'Offline Mod', policy, sampleApps), false)
 
     const permitted = getPermittedAppsForUser(sellerToolOnly, sampleApps, policy)
@@ -1045,7 +1045,7 @@ describe('Granular Per-App Access, Capability Limits & App Pricing', () => {
     )
 
     const badge = formatUserAppAccessBadge(sellerToolOnly, sampleApps, policy)
-    assert.equal(badge.allowFfMax, false)
+    assert.equal(badge.allowPrimaryApp, false)
     assert.equal(badge.hasAny, true)
     assert.match(badge.label, /Tool X/)
   })
@@ -1056,7 +1056,7 @@ describe('Granular Per-App Access, Capability Limits & App Pricing', () => {
       role: 'admin',
       permissions: {
         app_access_explicit: true,
-        allow_ff_max: false,
+        allow_primary_app: false,
         allow_custom_apps: false,
         allowed_apps: []
       }
@@ -1080,7 +1080,7 @@ describe('Granular Per-App Access, Capability Limits & App Pricing', () => {
     const wildcardReseller = {
       username: 'vip_reseller',
       role: 'reseller',
-      permissions: { allow_custom_apps: true, app_access_explicit: true, allow_ff_max: true }
+      permissions: { allow_custom_apps: true, app_access_explicit: true, allow_primary_app: true }
     }
     assert.equal(isUserAllowedForApp(wildcardReseller, 'Tool X', {}, sampleApps), true)
     assert.equal(isUserAllowedForApp(wildcardReseller, 'Offline Mod', {}, sampleApps), false)
@@ -1117,7 +1117,7 @@ describe('Granular Per-App Access, Capability Limits & App Pricing', () => {
     assert.equal(adminLimits.maxDevices, 1)
   })
 
-  test('resolveEffectivePriceMap protects per-app custom prices while preserving FF MAX reseller rates', () => {
+  test('resolveEffectivePriceMap protects per-app custom prices while preserving external kernal reseller rates', () => {
     const globalPrices = { '1 Day': 35, '30 Days': 350 }
     const appPricesMap = { 'tool x': { '1 Day': 100, '30 Days': 900 } }
     const userCustomPrices = {
@@ -1130,7 +1130,7 @@ describe('Granular Per-App Access, Capability Limits & App Pricing', () => {
       appPricesMap,
       userCustomPrices,
       username: 'reseller1',
-      game: 'Free Fire MAX'
+      game: 'external kernal'
     })
     assert.equal(ffRate['1 Day'], 20)
 
@@ -1166,9 +1166,9 @@ describe('Granular Per-App Access, Capability Limits & App Pricing', () => {
     const rootUser = {
       username: 'debajoyti',
       role: 'owner',
-      permissions: { generate_key: false, allow_ff_max: false, allow_custom_apps: false }
+      permissions: { generate_key: false, allow_primary_app: false, allow_custom_apps: false }
     }
-    assert.equal(isUserAllowedForApp(rootUser, 'Free Fire MAX', policy, sampleApps), true)
+    assert.equal(isUserAllowedForApp(rootUser, 'external kernal', policy, sampleApps), true)
     assert.equal(isUserAllowedForApp(rootUser, 'Tool X', policy, sampleApps), true)
     assert.equal(isUserAllowedForApp(rootUser, 'Offline Mod', policy, sampleApps), true)
     assert.deepEqual(resolveUserLimits(rootUser, policy), {
@@ -1178,19 +1178,19 @@ describe('Granular Per-App Access, Capability Limits & App Pricing', () => {
       maxBulk: 50
     })
 
-    // Default partner owner (ryzen): FF MAX only until debajoyti grants custom/new apps; ₹0 cost still applies
+    // Default partner owner (ryzen): external kernal only until debajoyti grants custom/new apps; ₹0 cost still applies
     const ryzenDefault = {
       username: 'RYZEN',
       role: 'owner',
       permissions: { dashboard: true, generate_key: true, license_keys: true, allow_custom_apps: false }
     }
-    assert.equal(isUserAllowedForApp(ryzenDefault, 'Free Fire MAX', policy, sampleApps), true)
+    assert.equal(isUserAllowedForApp(ryzenDefault, 'external kernal', policy, sampleApps), true)
     assert.equal(isUserAllowedForApp(ryzenDefault, 'Tool X', policy, sampleApps), false)
     assert.deepEqual(
       getPermittedAppsForUser(ryzenDefault, sampleApps, policy).map((a) => a.name),
-      ['Free Fire MAX']
+      ['external kernal']
     )
-    assert.equal(formatUserAppAccessBadge(ryzenDefault, sampleApps, policy).label, '🔥 FF MAX Only')
+    assert.equal(formatUserAppAccessBadge(ryzenDefault, sampleApps, policy).label, '🎮 external kernal Only')
     assert.deepEqual(resolveUserLimits(ryzenDefault, policy), {
       canGenerateKeys: true,
       allowTrialKeys: true,
@@ -1205,18 +1205,18 @@ describe('Granular Per-App Access, Capability Limits & App Pricing', () => {
       role: 'owner',
       permissions: {
         app_access_explicit: true,
-        allow_ff_max: true,
+        allow_primary_app: true,
         allow_custom_apps: false,
-        allowed_apps: ['Free Fire MAX', 'Tool X'],
+        allowed_apps: ['external kernal', 'Tool X'],
         generate_key: false,
         allow_trial_keys: false,
         max_devices_override: 5,
         max_bulk_override: 10
       }
     }
-    assert.equal(isUserAllowedForApp(ryzenScoped, 'Free Fire MAX', policy, sampleApps), true)
+    assert.equal(isUserAllowedForApp(ryzenScoped, 'external kernal', policy, sampleApps), true)
     assert.equal(isUserAllowedForApp(ryzenScoped, 'Tool X', policy, sampleApps), true)
-    assert.equal(isUserAllowedForApp(ryzenScoped, 'Free Fire Custom', policy, sampleApps), false)
+    assert.equal(isUserAllowedForApp(ryzenScoped, 'external kernal Custom', policy, sampleApps), false)
     assert.equal(isUserAllowedForApp(ryzenScoped, 'Offline Mod', policy, sampleApps), false)
     assert.deepEqual(resolveUserLimits(ryzenScoped, policy), {
       canGenerateKeys: false,
@@ -1229,7 +1229,7 @@ describe('Granular Per-App Access, Capability Limits & App Pricing', () => {
     const ryzenRevoked = {
       username: 'ryzen',
       role: 'owner',
-      permissions: { app_access_explicit: true, allow_ff_max: false, allow_custom_apps: false, allowed_apps: [] }
+      permissions: { app_access_explicit: true, allow_primary_app: false, allow_custom_apps: false, allowed_apps: [] }
     }
     assert.deepEqual(getPermittedAppsForUser(ryzenRevoked, sampleApps, policy), [])
     assert.equal(formatUserAppAccessBadge(ryzenRevoked, sampleApps, policy).label, '🚫 No Apps')
@@ -1243,7 +1243,7 @@ describe('Dynamic Island Toast Tone Inference', () => {
     assert.equal(inferIslandTone('🗑️ Key RYMON-FF-1234-5678 deleted.'), 'success')
     assert.equal(inferIslandTone('RYMON-FF-1234-5678 has been BANNED.'), 'success')
     assert.equal(inferIslandTone('RYMON-FF-1234-5678 has been UNBANNED.'), 'success')
-    assert.equal(inferIslandTone('✓ Saved dedicated rates for "Free Fire MAX"!'), 'success')
+    assert.equal(inferIslandTone('✓ Saved dedicated rates for "external kernal"!'), 'success')
   })
 
   test('Keeps empty-result notices informational and genuine failures danger/warning', () => {
@@ -1325,10 +1325,10 @@ describe('Creator Account Lifecycle & Cascading Key Blocking', () => {
   })
 })
 
-describe('Strict v1.0.0+ Per-App Version Isolation (Free Fire MAX & Custom Apps)', () => {
-  test('Bumping Free Fire MAX or custom app to 1.1.1 in strict mode enforces exact lower-version rejection per app', () => {
+describe('Strict v1.0.0+ Per-App Version Isolation (external kernal & Custom Apps)', () => {
+  test('Bumping external kernal or custom app to 1.1.1 in strict mode enforces exact lower-version rejection per app', () => {
     const ffStrict = resolveEffectiveAppVersionPolicy(
-      { id: 'ff_max', name: 'Free Fire MAX', version: '1.1.1', min_version: '1.1.1', version_mode: 'strict', force_update: true },
+      { id: 'external_kernal_qr5v', name: 'external kernal', version: '1.1.1', min_version: '1.1.1', version_mode: 'strict', force_update: true },
       { apk_force_update: true, apk_latest_version: '1.1.1', apk_min_version: '1.1.1' }
     )
     const customAppStrict = resolveEffectiveAppVersionPolicy(
@@ -1371,7 +1371,7 @@ describe('RYMON Smart AI Assistant Intent & Role Guard', () => {
     walletBalance: 0,
     nowMs: now,
     apps: [
-      { id: 'ff_max', name: 'Free Fire MAX', status: 'ACTIVE', version: '1.0.4', version_mode: 'strict' },
+      { id: 'external_kernal_qr5v', name: 'external kernal', status: 'ACTIVE', version: '1.0.4', version_mode: 'strict' },
       { id: 'mod_vip', name: 'Private Mod', status: 'ACTIVE', version: '1.1.0', version_mode: 'optional' },
     ],
     accounts: [
@@ -1381,7 +1381,7 @@ describe('RYMON Smart AI Assistant Intent & Role Guard', () => {
     keys: [
       {
         license_key: 'RYM-PLAY-0001',
-        game: 'Free Fire MAX',
+        game: 'external kernal',
         status: 'ACTIVE',
         device_hwid: 'HWID-PLAY-1',
         last_heartbeat: '2026-12-17T11:59:10Z',
@@ -1392,7 +1392,7 @@ describe('RYMON Smart AI Assistant Intent & Role Guard', () => {
       },
       {
         license_key: 'RYM-WAIT-0002',
-        game: 'Free Fire MAX',
+        game: 'external kernal',
         status: 'WAITING',
         expires_at: null,
         creator_username: 'vivek',
@@ -1439,10 +1439,10 @@ describe('RYMON Smart AI Assistant Intent & Role Guard', () => {
   test('parseLocalAiIntent extracts mint, bulk extend, purge, and version bump intents cleanly', () => {
     const ctx = buildCompactAiContext(sampleInput)
 
-    const mintRes = parseLocalAiIntent('Mint 5 FF MAX 7 day keys 2 devices prefix VIP', ctx)
+    const mintRes = parseLocalAiIntent('Mint 5 external kernal 7 day keys 2 devices prefix VIP', ctx)
     assert.equal(mintRes.proposal?.action, 'mint_keys')
     assert.equal(mintRes.proposal?.requiresConfirm, true)
-    assert.equal(mintRes.proposal?.params.game, 'Free Fire MAX')
+    assert.equal(mintRes.proposal?.params.game, 'external kernal')
     assert.equal(mintRes.proposal?.params.quantity, 5)
     assert.equal(mintRes.proposal?.params.duration, '7 Days')
     assert.equal(mintRes.proposal?.params.devicesMax, 2)
@@ -1453,9 +1453,9 @@ describe('RYMON Smart AI Assistant Intent & Role Guard', () => {
     assert.equal(extRes.proposal?.params.creatorUsername, 'vivek')
     assert.equal(extRes.proposal?.params.days, 3)
 
-    const verRes = parseLocalAiIntent('Update Free Fire MAX version to 1.0.5 strict', ctx)
+    const verRes = parseLocalAiIntent('Update external kernal version to 1.0.5 strict', ctx)
     assert.equal(verRes.proposal?.action, 'update_app_version')
-    assert.equal(verRes.proposal?.params.appName, 'Free Fire MAX')
+    assert.equal(verRes.proposal?.params.appName, 'external kernal')
     assert.equal(verRes.proposal?.params.version, '1.0.5')
     assert.equal(verRes.proposal?.params.versionMode, 'strict')
     assert.equal(verRes.proposal?.deniedReason, undefined)
@@ -1473,7 +1473,7 @@ describe('RYMON Smart AI Assistant Intent & Role Guard', () => {
       walletBalance: 450,
     })
 
-    const verBlocked = parseLocalAiIntent('Update Free Fire MAX version to 2.0.0 strict', resellerCtx)
+    const verBlocked = parseLocalAiIntent('Update external kernal version to 2.0.0 strict', resellerCtx)
     assert.equal(verBlocked.proposal?.requiresConfirm, false)
     assert.match(String(verBlocked.proposal?.deniedReason || ''), /Root Owner/i)
 
@@ -1507,7 +1507,7 @@ describe('RYMON Smart AI Assistant Intent & Role Guard', () => {
         summary: 'Maintenance mode',
         riskLevel: 'high',
         requiresConfirm: true,
-        params: { appName: 'Free Fire MAX', appStatus: 'MAINTENANCE' },
+        params: { appName: 'external kernal', appStatus: 'MAINTENANCE' },
       },
       resellerCtx
     )

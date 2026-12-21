@@ -1,8 +1,9 @@
 import {
   DEFAULT_KEY_PRICES,
+  PRIMARY_APP_NAME,
   compareSemVer,
   findRegisteredAppEntry,
-  isCanonicalFreeFireApp,
+  isCanonicalPrimaryApp,
   isComparableSemVer,
   isLicenseEffectivelyExpired,
   isLicenseEffectivelyPaused,
@@ -223,20 +224,20 @@ export function normalizeDurationLabel(raw?: string): string {
 export function resolveMatchedAppName(rawHint: string | undefined, apps: AiAppSnapshot[]): string {
   const clean = String(rawHint || '').trim()
   if (!clean) {
-    return apps[0]?.name || 'Free Fire MAX'
+    return apps[0]?.name || PRIMARY_APP_NAME
   }
   const lower = clean.toLowerCase()
-  const aliases = ['ff max', 'ffmax', 'free fire max', 'freefire max', 'ff', 'freefire']
+  const aliases = ['external kernal', 'external kernel', 'external', 'kernal', 'kernel']
   if (aliases.some((alias) => lower === alias || lower.includes(alias))) {
-    const ffApp = apps.find((a) => isCanonicalFreeFireApp(a.name) || isCanonicalFreeFireApp(a.id))
-    return ffApp?.name || 'Free Fire MAX'
+    const primaryApp = apps.find((a) => isCanonicalPrimaryApp(a.name) || isCanonicalPrimaryApp(a.id))
+    return primaryApp?.name || PRIMARY_APP_NAME
   }
   const exact = findRegisteredAppEntry(apps, clean)
   if (exact) return exact.name
   const fuzzy = apps.find(
     (a) => a.name.toLowerCase().includes(lower) || a.id.toLowerCase().includes(lower)
   )
-  return fuzzy?.name || apps[0]?.name || 'Free Fire MAX'
+  return fuzzy?.name || apps[0]?.name || PRIMARY_APP_NAME
 }
 
 /** Build a strictly sanitized, credential-free snapshot for AI prompts & local insights. */
@@ -279,7 +280,7 @@ export function buildCompactAiContext(input: BuildAiContextInput): AiContextSumm
     if (sampleKeys.length < 25) {
       sampleKeys.push({
         licenseKey: String(k.license_key || '').trim().toUpperCase(),
-        game: String(k.game || 'Free Fire MAX'),
+        game: String(k.game || PRIMARY_APP_NAME),
         status: statusUpper,
         creator: String(k.creator_username || ''),
         planDuration: String(k.plan_duration || '1 Day'),
@@ -550,7 +551,7 @@ export function parseLocalAiIntent(prompt: string, ctx: AiContextSummary): AiAss
 
   if (!raw) {
     return {
-      reply: 'Type or speak a command like "Mint 5 FF MAX 7 day keys" or "How many keys are playing?"',
+      reply: `Type or speak a command like "Mint 5 ${PRIMARY_APP_NAME} 7 day keys" or "How many keys are playing?"`,
       provider: 'local-engine',
       model: 'rymon-intent-v1',
       proposal: null,
@@ -584,7 +585,7 @@ export function parseLocalAiIntent(prompt: string, ctx: AiContextSummary): AiAss
   const targetKey = extractLicenseKeyFromText(raw)
   const targetUser = findMentionedUsername(lower, ctx)
 
-  // 2. App Version update (e.g. "update ff max version to 1.2.0 strict" / "bump version 1.0.5 minimum 1.0.2")
+  // 2. App Version update (e.g. "update external kernal version to 1.2.0 strict" / "bump version 1.0.5 minimum 1.0.2")
   if (/\b(version|semver)\b/.test(lower) && /\b(update|bump|set|change|karo|strict|minimum|optional)\b/.test(lower)) {
     const versionsFound = raw.match(/\bv?\d+\.\d+(?:\.\d+)?(?:-[a-z0-9.]+)?/gi) || []
     const cleanVersions = versionsFound
@@ -632,7 +633,7 @@ export function parseLocalAiIntent(prompt: string, ctx: AiContextSummary): AiAss
   }
 
   // 3. App Maintenance / Active toggle
-  if (/\bmaintenance\b/.test(lower) || (/\b(activate|online|disable|enable)\b/.test(lower) && /\b(app|free fire|ff)\b/.test(lower))) {
+  if (/\bmaintenance\b/.test(lower) || (/\b(activate|online|disable|enable)\b/.test(lower) && /\b(app|external|kernal|kernel)\b/.test(lower))) {
     const appName = resolveMatchedAppName(raw, ctx.apps)
     const turnOff = /\b(off|end|stop|disable maintenance|activate|resume|online|active)\b/.test(lower)
     const appStatus: 'ACTIVE' | 'MAINTENANCE' = turnOff ? 'ACTIVE' : 'MAINTENANCE'

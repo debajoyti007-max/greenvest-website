@@ -80,8 +80,9 @@ import {
   compareSemVer,
   computeOlderSemVerSample,
   resolveEffectiveAppVersionPolicy,
-  isCanonicalFreeFireApp,
-  isCanonicalFreeFireAppRow,
+  PRIMARY_APP_NAME,
+  isCanonicalPrimaryApp,
+  isCanonicalPrimaryAppRow,
   findRegisteredAppEntry,
   isUserAllowedForApp,
   getPermittedAppsForUser,
@@ -98,7 +99,7 @@ import {
   addRegisteredAppWithResult,
   type ExpectedAppVersionSnapshot,
   updateRegisteredAppWithResult,
-  retryFfMaxPolicyMirror,
+  retryPrimaryAppPolicyMirror,
   deleteRegisteredAppWithResult,
   preflightLegacyRpcVersionGate,
   getAppSecret,
@@ -534,7 +535,7 @@ function filterLicenseRows(
     if (!k) return false
     const licKey = String(k.license_key || '').toUpperCase()
     const creator = String(k.creator_username || '').toLowerCase()
-    const gameName = String(k.game || 'Free Fire MAX').trim().toLowerCase()
+    const gameName = String(k.game || PRIMARY_APP_NAME).trim().toLowerCase()
     const hwid = String(k.device_hwid || '').toLowerCase()
     const creatorBlock = accountsByLowerName
       ? getCreatorAccountBlockReason(k.creator_username, accountsByLowerName, { ...creatorBlockOpts, nowMs })
@@ -745,8 +746,8 @@ export default function RymonConnect() {
   )
 
   // Generate Key Form State
-  const [genGame, setGenGame] = useState<string>(() => localStorage.getItem('rymon_selected_gen_game') || 'Free Fire MAX')
-  const [genCreatedGame, setGenCreatedGame] = useState<string>(() => localStorage.getItem('rymon_selected_gen_game') || 'Free Fire MAX')
+  const [genGame, setGenGame] = useState<string>(() => localStorage.getItem('rymon_selected_gen_game') || PRIMARY_APP_NAME)
+  const [genCreatedGame, setGenCreatedGame] = useState<string>(() => localStorage.getItem('rymon_selected_gen_game') || PRIMARY_APP_NAME)
   const [isCustomAppMode, setIsCustomAppMode] = useState(false)
   const [customAppNameInput, setCustomAppNameInput] = useState('')
   const [genDuration, setGenDuration] = useState('1 Day')
@@ -848,7 +849,7 @@ export default function RymonConnect() {
   // App Permission & Limits Modal State (Debajoyti Granular Permission Engine)
   const [appPermModalUser, setAppPermModalUser] = useState<RymonAccount | null>(null)
   const [appPermWildcard, setAppPermWildcard] = useState(false)
-  const [appPermAllowFfMax, setAppPermAllowFfMax] = useState(true)
+  const [appPermAllowPrimaryApp, setAppPermAllowPrimaryApp] = useState(true)
   const [appPermSelectedApps, setAppPermSelectedApps] = useState<string[]>([])
   const [appPermCanGenerate, setAppPermCanGenerate] = useState(true)
   const [appPermTrialMode, setAppPermTrialMode] = useState<'inherit' | 'allow' | 'deny'>('inherit')
@@ -868,7 +869,7 @@ export default function RymonConnect() {
   const [refInitialBal, setRefInitialBal] = useState<number | ''>('')
   const [refCustomCode, setRefCustomCode] = useState('')
   const [refMaxUses, setRefMaxUses] = useState(1)
-  const [refAllowFfMax, setRefAllowFfMax] = useState(true)
+  const [refAllowPrimaryApp, setRefAllowPrimaryApp] = useState(true)
   const [refAllowAllCustom, setRefAllowAllCustom] = useState(false)
   const [refSelectedApps, setRefSelectedApps] = useState<string[]>([])
   const [refCanGenerate, setRefCanGenerate] = useState(true)
@@ -985,11 +986,11 @@ export default function RymonConnect() {
   const editInitialMinVersionRef = useRef('')
   const editInitialVersionModeRef = useRef<KeyAuthVersionMode | 'inherit'>('optional')
   const applyEditorStateFromRow = (row: RegisteredApp, policy: SovereignSecurityPolicy) => {
-    const isFfApp = isCanonicalFreeFireAppRow(row)
+    const isPrimaryApp = isCanonicalPrimaryAppRow(row)
     const hasExplicitAppPolicy =
       Boolean(row.version_mode) || typeof row.force_update === 'boolean'
     const eff = resolveEffectiveAppVersionPolicy(row, policy)
-    const mode: KeyAuthVersionMode | 'inherit' = isFfApp && !hasExplicitAppPolicy ? 'inherit' : eff.versionMode
+    const mode: KeyAuthVersionMode | 'inherit' = isPrimaryApp && !hasExplicitAppPolicy ? 'inherit' : eff.versionMode
     const st = row.status || 'ACTIVE'
     const dl = row.download_url || ''
     const ann = row.announcement || ''
@@ -1008,8 +1009,8 @@ export default function RymonConnect() {
     setEditAppStatus(st)
   }
   const [connectSelectedApp, setConnectSelectedApp] = useState<string>(() => {
-    const saved = localStorage.getItem('rymon_connect_selected_app') || 'Free Fire MAX'
-    return saved === 'Custom' || saved === '__CUSTOM__' ? 'Free Fire MAX' : saved
+    const saved = localStorage.getItem('rymon_connect_selected_app') || PRIMARY_APP_NAME
+    return saved === 'Custom' || saved === '__CUSTOM__' ? PRIMARY_APP_NAME : saved
   })
   const [isRegisteringConnectApp, setIsRegisteringConnectApp] = useState(false)
   const isRegisteringConnectAppRef = useRef(isRegisteringConnectApp)
@@ -1107,12 +1108,12 @@ export default function RymonConnect() {
   useEffect(() => {
     if (isRegisteringConnectApp) return
     const matched = findRegisteredAppEntry(registeredApps, connectSelectedApp)
-    const targetAppName = String(matched?.name || connectSelectedApp || 'Free Fire MAX').trim()
+    const targetAppName = String(matched?.name || connectSelectedApp || PRIMARY_APP_NAME).trim()
     const eff = resolveEffectiveAppVersionPolicy(matched, committedSecurityPolicy)
     const dlUrl = String(matched?.download_url || '').trim()
     const hasExplicit = Boolean(matched?.version_mode) || typeof matched?.force_update === 'boolean'
     const nextSnapMode: KeyAuthVersionMode | 'inherit' =
-      matched && isCanonicalFreeFireAppRow(matched) && !hasExplicit ? 'inherit' : eff.versionMode
+      matched && isCanonicalPrimaryAppRow(matched) && !hasExplicit ? 'inherit' : eff.versionMode
     const prevBase = connectBaselineRef.current
     const draft = connectDraftRef.current
 
@@ -1466,7 +1467,7 @@ export default function RymonConnect() {
             const hydratedLic: RymonLicense = {
               id: verified.key,
               license_key: verified.key,
-              game: verified.game || 'Free Fire MAX',
+              game: verified.game || PRIMARY_APP_NAME,
               plan_duration: verified.plan || '30 Days',
               creator_username: 'debajoyti',
               devices_used: verified.devicesUsed ?? 0,
@@ -1747,11 +1748,11 @@ export default function RymonConnect() {
     }
     if (hasHydratedRegistry && registeredApps.length > 0) {
       if (
-        !isCanonicalFreeFireApp(connectSelectedApp) &&
+        !isCanonicalPrimaryApp(connectSelectedApp) &&
         !findRegisteredAppEntry(registeredApps, connectSelectedApp)
       ) {
-        setConnectSelectedApp('Free Fire MAX')
-        localStorage.setItem('rymon_connect_selected_app', 'Free Fire MAX')
+        setConnectSelectedApp(PRIMARY_APP_NAME)
+        localStorage.setItem('rymon_connect_selected_app', PRIMARY_APP_NAME)
       }
     }
   }, [hasHydratedRegistry, registeredApps, genGame, connectSelectedApp, isCustomAppMode, permittedGenApps, currentUserLimits, genDuration, genQuantity, genDevicesMax])
@@ -1921,7 +1922,7 @@ export default function RymonConnect() {
         {
           id: cleanKey,
           license_key: cleanKey,
-          game: res.game || 'Free Fire MAX',
+          game: res.game || PRIMARY_APP_NAME,
           plan_duration: res.plan || '30 Days',
           creator_username: 'debajoyti',
           devices_used: res.devicesUsed ?? 0,
@@ -2109,7 +2110,7 @@ export default function RymonConnect() {
     const cleanU = username.trim()
     const cleanApp = appScope.trim()
     if (!cleanApp) return cleanU
-    const canonicalApp = isCanonicalFreeFireApp(cleanApp) ? 'free fire max' : cleanApp.toLowerCase()
+    const canonicalApp = isCanonicalPrimaryApp(cleanApp) ? PRIMARY_APP_NAME : cleanApp.toLowerCase()
     return `${cleanU}::${canonicalApp}`
   }
 
@@ -2542,7 +2543,7 @@ export default function RymonConnect() {
 
   const formatDeliverySlip = (key: string, duration?: string, gameName?: string) => {
     const cleanDuration = (duration || '30 Days').trim()
-    const cleanGame = gameName || 'Free Fire MAX'
+    const cleanGame = gameName || PRIMARY_APP_NAME
     const matchedApp = registeredApps.find(
       (a) =>
         String(a?.name || '').trim().toLowerCase() === cleanGame.toLowerCase() ||
@@ -3213,9 +3214,9 @@ export default function RymonConnect() {
       alert('Power restriction: Only Owners (debajoyti & ryzen) can issue Administrator invite codes. Admins can only invite downline Resellers.')
       return
     }
-    const actorFfAllowed = isRootOwner || isUserAllowedForApp(currentUser, 'Free Fire MAX', securityPolicy, registeredApps)
+    const actorPrimaryAllowed = isRootOwner || isUserAllowedForApp(currentUser, PRIMARY_APP_NAME, securityPolicy, registeredApps)
     const actorWildcardAllowed = isRootOwner || Boolean(currentUser?.permissions?.allow_custom_apps)
-    const effectiveAllowFf = Boolean(refAllowFfMax && actorFfAllowed)
+    const effectiveAllowPrimary = Boolean(refAllowPrimaryApp && actorPrimaryAllowed)
     const effectiveAllowedCustomApps = refSelectedApps.filter(
       (appName) => isRootOwner || isUserAllowedForApp(currentUser, appName, securityPolicy, registeredApps)
     )
@@ -3227,10 +3228,10 @@ export default function RymonConnect() {
           telegram_bot: false,
           account_settings: true,
           app_access_explicit: true,
-          allow_ff_max: effectiveAllowFf,
+          allow_primary_app: effectiveAllowPrimary,
           allow_custom_apps: Boolean(refAllowAllCustom && actorWildcardAllowed),
           allowed_apps: [
-            ...(effectiveAllowFf ? ['Free Fire MAX'] : []),
+            ...(effectiveAllowPrimary ? [PRIMARY_APP_NAME] : []),
             ...effectiveAllowedCustomApps
           ],
           allow_trial_keys: !currentUserLimits.allowTrialKeys
@@ -3404,7 +3405,7 @@ export default function RymonConnect() {
     if (!res.success) {
       if (res.partialSyncError) {
         setUnfinishedGlobalMirrorPending(true)
-        showToast(`⚠️ Global policy saved, but Free Fire MAX sync failed: ${res.error || 'Retry sync.'}`)
+        showToast(`⚠️ Global policy saved, but external kernal sync failed: ${res.error || 'Retry sync.'}`)
         const refreshStartVersion = getRegisteredAppsCommitVersion()
         const refreshSnapshotBaseline = registrySnapshotAppliedSeqRef.current
         fetchRegisteredApps(true)
@@ -3877,7 +3878,7 @@ export default function RymonConnect() {
     const selectedRec = findRegisteredAppEntry(registeredApps, connectSelectedApp)
     const targetApp = isRegisteringConnectApp
       ? (connectCustomAppName.trim() || 'Tool X')
-      : (selectedRec?.name || connectSelectedApp || 'Free Fire MAX')
+      : (selectedRec?.name || connectSelectedApp || PRIMARY_APP_NAME)
     const targetSecret = getAppSecret(targetApp, registeredApps)
     const matchedRecord = findRegisteredAppEntry(registeredApps, targetApp)
     const clientVer = testConnectVersion.trim()
@@ -4031,7 +4032,7 @@ export default function RymonConnect() {
     setEditAppLoading(true)
     const opScope = getCurrentSessionScopeId()
     try {
-      const retryRes = await retryFfMaxPolicyMirror(
+      const retryRes = await retryPrimaryAppPolicyMirror(
         {
           version: pendingPolicyMirrorRetry.version,
           min_version: pendingPolicyMirrorRetry.min_version,
@@ -4048,7 +4049,7 @@ export default function RymonConnect() {
       }
       if (!retryRes.success) {
         if (retryRes.staleAppChanged) {
-          const refreshedRow = retryRes.apps.find(isCanonicalFreeFireAppRow)
+          const refreshedRow = retryRes.apps.find(isCanonicalPrimaryAppRow)
           const effectivePolicy = retryRes.committedPolicy || committedSecurityPolicyRef.current
           if (refreshedRow && editingApp) {
             applyEditorStateFromRow(refreshedRow, effectivePolicy)
@@ -4110,7 +4111,7 @@ export default function RymonConnect() {
     const currentEff = resolveEffectiveAppVersionPolicy(targetApp, baselinePolicy)
     const hasExplicit = Boolean(targetApp.version_mode) || typeof targetApp.force_update === 'boolean'
     const liveSnapshotMode: KeyAuthVersionMode | 'inherit' =
-      isCanonicalFreeFireAppRow(targetApp) && !hasExplicit ? 'inherit' : currentEff.versionMode
+      isCanonicalPrimaryAppRow(targetApp) && !hasExplicit ? 'inherit' : currentEff.versionMode
     const baseline =
       connectBaselineRef.current &&
       connectBaselineRef.current.app.toLowerCase() === targetApp.name.toLowerCase()
@@ -4151,7 +4152,7 @@ export default function RymonConnect() {
       showToast('No changes to publish.')
       return
     }
-    const isTargetFfMax = isCanonicalFreeFireAppRow(targetApp)
+    const isTargetPrimaryApp = isCanonicalPrimaryAppRow(targetApp)
     const saveTargetIdLower = String(targetApp.id || '').trim().toLowerCase()
     const saveTargetAppLower = targetApp.name.toLowerCase()
     const draftAtSaveStart = { ...connectDraftRef.current }
@@ -4201,7 +4202,7 @@ export default function RymonConnect() {
       const currentDraftNow = connectDraftRef.current
       if (versionConflict) {
         const refreshedRow = findRegisteredAppEntry(updated, targetApp.id || targetApp.name)
-        if (isTargetFfMax && versionRuleEdited) {
+        if (isTargetPrimaryApp && versionRuleEdited) {
           clearObsoletePendingRetry(refreshedRow, effectivePolicy)
         }
         const refreshedEff = resolveEffectiveAppVersionPolicy(refreshedRow || targetApp, effectivePolicy)
@@ -4215,7 +4216,7 @@ export default function RymonConnect() {
             minVersion: refreshedEff.minVersion,
             versionMode: refreshedEff.versionMode,
             snapshotMode:
-              isCanonicalFreeFireAppRow(refreshedRow || targetApp) && !refreshedHasExplicit
+              isCanonicalPrimaryAppRow(refreshedRow || targetApp) && !refreshedHasExplicit
                 ? 'inherit'
                 : refreshedEff.versionMode,
             downloadUrl: refreshedDl
@@ -4268,7 +4269,7 @@ export default function RymonConnect() {
         )
         return
       }
-      if (isTargetFfMax && versionRuleEdited) {
+      if (isTargetPrimaryApp && versionRuleEdited) {
         setUnfinishedGlobalMirrorPending(false)
         setPendingPolicyMirrorRetry(null)
       }
@@ -4277,7 +4278,7 @@ export default function RymonConnect() {
           ? connectDraftMode === 'strict'
             ? `🔒 ${targetApp.name} updated to v${cleanVer}+ — older builds blocked!`
             : `✅ ${targetApp.name} updated to v${cleanVer} (${connectDraftMode.toUpperCase()})`
-          : `✅ Updated download URL for ${targetApp.name}${isTargetFfMax && liveSnapshotMode === 'inherit' ? ' (kept Global Policy inheritance)' : ''}!`
+          : `✅ Updated download URL for ${targetApp.name}${isTargetPrimaryApp && liveSnapshotMode === 'inherit' ? ' (kept Global Policy inheritance)' : ''}!`
       )
     } catch (err: unknown) {
       if (isRegistrySessionActive(opScope)) {
@@ -4386,10 +4387,10 @@ export default function RymonConnect() {
       if (curConnectLower === deletedNameLower || (deletedIdLower && curConnectLower === deletedIdLower)) {
         setConnectSelectedApp((prev) => {
           const prevLower = prev.trim().toLowerCase()
-          return prevLower === deletedNameLower || (deletedIdLower && prevLower === deletedIdLower) ? 'Free Fire MAX' : prev
+          return prevLower === deletedNameLower || (deletedIdLower && prevLower === deletedIdLower) ? PRIMARY_APP_NAME : prev
         })
         try {
-          localStorage.setItem('rymon_connect_selected_app', 'Free Fire MAX')
+          localStorage.setItem('rymon_connect_selected_app', PRIMARY_APP_NAME)
         } catch {}
       }
       setSelectedSnippetAppId((prev) =>
@@ -4516,7 +4517,7 @@ export default function RymonConnect() {
       }
 
       case 'mint_keys': {
-        const game = String(p.game || genGame || 'Free Fire MAX')
+        const game = String(p.game || genGame || PRIMARY_APP_NAME)
         const duration = String(p.duration || '1 Day')
         const quantity = Math.min(50, Math.max(1, Number(p.quantity) || 1))
         const devicesMax = Math.min(100, Math.max(1, Number(p.devicesMax) || 1))
@@ -4742,7 +4743,7 @@ export default function RymonConnect() {
       }
 
       case 'update_app_version': {
-        const appName = String(p.appName || 'Free Fire MAX')
+        const appName = String(p.appName || PRIMARY_APP_NAME)
         const version = String(p.version || '').trim()
         const versionMode = (String(p.versionMode || 'strict') as 'strict' | 'minimum' | 'optional')
         const minVersion = p.minVersion ? String(p.minVersion).trim() : ''
@@ -4773,7 +4774,7 @@ export default function RymonConnect() {
       }
 
       case 'update_app_status': {
-        const appName = String(p.appName || 'Free Fire MAX')
+        const appName = String(p.appName || PRIMARY_APP_NAME)
         const appStatus = p.appStatus === 'MAINTENANCE' ? 'MAINTENANCE' : 'ACTIVE'
         const matched = findRegisteredAppEntry(registeredApps, appName)
         const opScope = getCurrentSessionScopeId()
@@ -5070,9 +5071,9 @@ export default function RymonConnect() {
     setAppPermModalUser(user)
     const perms = user.permissions || {}
     setAppPermWildcard(Boolean(perms.allow_custom_apps))
-    setAppPermAllowFfMax(isUserAllowedForApp(user, 'Free Fire MAX', securityPolicy, registeredApps))
+    setAppPermAllowPrimaryApp(isUserAllowedForApp(user, PRIMARY_APP_NAME, securityPolicy, registeredApps))
     const allowed = Array.isArray(perms.allowed_apps)
-      ? perms.allowed_apps.filter((n) => n && !isCanonicalFreeFireApp(n))
+      ? perms.allowed_apps.filter((n) => n && !isCanonicalPrimaryApp(n))
       : []
     setAppPermSelectedApps(allowed)
     setAppPermCanGenerate(perms.generate_key !== false)
@@ -5110,10 +5111,10 @@ export default function RymonConnect() {
     const nextPermissions: RymonAccount['permissions'] = {
       ...(appPermModalUser.permissions || {}),
       app_access_explicit: true,
-      allow_ff_max: appPermAllowFfMax,
+      allow_primary_app: appPermAllowPrimaryApp,
       allow_custom_apps: appPermWildcard,
       allowed_apps: [
-        ...(appPermAllowFfMax ? ['Free Fire MAX'] : []),
+        ...(appPermAllowPrimaryApp ? [PRIMARY_APP_NAME] : []),
         ...appPermSelectedApps
       ],
       generate_key: appPermCanGenerate,
@@ -7096,7 +7097,7 @@ export default function RymonConnect() {
                         <div style={styles.formGroup}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
                             <label style={{ ...styles.formLabel, marginBottom: 0 }}>SELECT TARGET GAME / APP</label>
-                            {isRootOwner && !isCustomAppMode && !isCanonicalFreeFireApp(genGame) && registeredApps.some((a) => (a?.name || '').toLowerCase() === genGame.toLowerCase()) && (
+                            {isRootOwner && !isCustomAppMode && !isCanonicalPrimaryApp(genGame) && registeredApps.some((a) => (a?.name || '').toLowerCase() === genGame.toLowerCase()) && (
                               <button
                                 type="button"
                                 onClick={async () => {
@@ -7174,7 +7175,7 @@ export default function RymonConnect() {
                               permittedGenApps.map((app) => (
                                 <option key={app.id || app.name} value={app.name}>
                                   {app.icon || '🎮'} {app.name}{' '}
-                                  {isCanonicalFreeFireApp(app.name) ? '(Primary KeyAuth App)' : '(KeyAuth App)'}
+                                  {isCanonicalPrimaryApp(app.name) ? '(Primary KeyAuth App)' : '(KeyAuth App)'}
                                 </option>
                               ))
                             )}
@@ -7578,7 +7579,7 @@ export default function RymonConnect() {
                       {Array.from(
                         new Set([
                           ...permittedGenApps.map((a) => a.name),
-                          ...keysList.map((k) => k?.game || 'Free Fire MAX')
+                          ...keysList.map((k) => k?.game || PRIMARY_APP_NAME)
                         ])
                       ).map((g) => (
                           <option key={g} value={encodeGameFilter(g)}>
@@ -9556,7 +9557,7 @@ export default function RymonConnect() {
                           const inspectApp =
                             (pricingAppTarget && permittedGenApps.some((a) => a.name.toLowerCase() === pricingAppTarget.toLowerCase())
                               ? pricingAppTarget
-                              : permittedGenApps[0]?.name) || 'Free Fire MAX'
+                              : permittedGenApps[0]?.name) || PRIMARY_APP_NAME
                           const cost = getEffectivePriceMap(currentUser?.username, currentUser?.role, inspectApp)[plan] ?? DEFAULT_KEY_PRICES[plan]
                           const customerPrice = Math.ceil(cost * 1.4)
                           return (
@@ -9890,7 +9891,7 @@ export default function RymonConnect() {
                         <div>
                           <div style={styles.settingTitle}>Allow Resellers to Generate Custom App Keys</div>
                           <div style={styles.settingSub}>
-                            When OFF (Default / Recommended), Resellers are restricted to Free Fire MAX only. When ON, Resellers can generate keys for custom app names.
+                            When OFF (Default / Recommended), Resellers are restricted to external kernal only. When ON, Resellers can generate keys for custom app names.
                           </div>
                         </div>
                         <div
@@ -10515,7 +10516,7 @@ export default function RymonConnect() {
                             🛡️ Initial App &amp; Feature Access Upon Signup
                           </div>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                            {(isRootOwner || isUserAllowedForApp(currentUser, 'Free Fire MAX', securityPolicy, registeredApps)) && (
+                            {(isRootOwner || isUserAllowedForApp(currentUser, PRIMARY_APP_NAME, securityPolicy, registeredApps)) && (
                               <label
                                 style={{
                                   display: 'inline-flex',
@@ -10526,18 +10527,18 @@ export default function RymonConnect() {
                                   fontSize: '11.5px',
                                   fontWeight: 700,
                                   cursor: 'pointer',
-                                  background: refAllowFfMax ? 'rgba(249, 115, 22, 0.16)' : 'rgba(255,255,255,0.04)',
-                                  border: refAllowFfMax ? '1px solid rgba(249, 115, 22, 0.45)' : '1px solid rgba(255,255,255,0.08)',
-                                  color: refAllowFfMax ? '#fb923c' : '#94a3b8'
+                                  background: refAllowPrimaryApp ? 'rgba(249, 115, 22, 0.16)' : 'rgba(255,255,255,0.04)',
+                                  border: refAllowPrimaryApp ? '1px solid rgba(249, 115, 22, 0.45)' : '1px solid rgba(255,255,255,0.08)',
+                                  color: refAllowPrimaryApp ? '#fb923c' : '#94a3b8'
                                 }}
                               >
                                 <input
                                   type="checkbox"
-                                  checked={refAllowFfMax}
-                                  onChange={(e) => setRefAllowFfMax(e.target.checked)}
+                                  checked={refAllowPrimaryApp}
+                                  onChange={(e) => setRefAllowPrimaryApp(e.target.checked)}
                                   style={{ accentColor: '#fb923c' }}
                                 />
-                                🔥 Free Fire MAX
+                                🎮 external kernal
                               </label>
                             )}
                             {(isRootOwner || Boolean(currentUser?.permissions?.allow_custom_apps)) && (
@@ -10568,7 +10569,7 @@ export default function RymonConnect() {
                             {!(refAllowAllCustom && (isRootOwner || Boolean(currentUser?.permissions?.allow_custom_apps))) &&
                               registeredApps
                                 .filter((a) => {
-                                  if (!a || !a.name || isCanonicalFreeFireApp(a.name) || isCanonicalFreeFireApp(a.id)) return false
+                                  if (!a || !a.name || isCanonicalPrimaryApp(a.name) || isCanonicalPrimaryApp(a.id)) return false
                                   return isRootOwner || isUserAllowedForApp(currentUser, a.name, securityPolicy, registeredApps)
                                 })
                                 .map((app) => {
@@ -10898,7 +10899,7 @@ export default function RymonConnect() {
                 : findRegisteredAppEntry(registeredApps, connectSelectedApp);
               const effectiveConnectAppName = isCustomTypeMode
                 ? (connectCustomAppName.trim() || 'Tool X')
-                : (connectAppRecord?.name || connectSelectedApp || 'Free Fire MAX');
+                : (connectAppRecord?.name || connectSelectedApp || PRIMARY_APP_NAME);
               const currentSecret = getAppSecret(effectiveConnectAppName, registeredApps);
               const ownerUsername = currentUser?.username || 'debajoyti';
               const effectiveVersionPolicy = resolveEffectiveAppVersionPolicy(connectAppRecord, committedSecurityPolicy);
@@ -11638,10 +11639,10 @@ curl -X POST "https://greenvest.shop/connect" \\
                       {/* App Switcher Buttons */}
                       <div style={{ display: 'flex', gap: '8px', background: 'rgba(5, 3, 11, 0.72)', padding: '5px', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.1)', flexWrap: 'wrap', alignItems: 'center' }}>
                         {(() => {
-                          const ffMaxRow = registeredApps.find(isCanonicalFreeFireAppRow)
-                          const ffMaxKey = ffMaxRow?.id || ffMaxRow?.name || 'Free Fire MAX'
-                          const isFfSelected = !isRegisteringConnectApp && (
-                            connectAppRecord ? isCanonicalFreeFireAppRow(connectAppRecord) : isCanonicalFreeFireApp(connectSelectedApp)
+                          const primaryAppRow = registeredApps.find(isCanonicalPrimaryAppRow)
+                          const primaryAppKey = primaryAppRow?.id || primaryAppRow?.name || PRIMARY_APP_NAME
+                          const isPrimarySelected = !isRegisteringConnectApp && (
+                            connectAppRecord ? isCanonicalPrimaryAppRow(connectAppRecord) : isCanonicalPrimaryApp(connectSelectedApp)
                           )
                           return (
                             <button
@@ -11650,25 +11651,25 @@ curl -X POST "https://greenvest.shop/connect" \\
                                 connectRegFormRevRef.current += 1
                                 setIsRegisteringConnectApp(false)
                                 setConnectConflictPending(false)
-                                setConnectSelectedApp(ffMaxKey)
-                                localStorage.setItem('rymon_connect_selected_app', ffMaxKey)
+                                setConnectSelectedApp(primaryAppKey)
+                                localStorage.setItem('rymon_connect_selected_app', primaryAppKey)
                               }}
                               style={{
                                 ...styles.chipBtn,
-                                background: isFfSelected ? 'linear-gradient(135deg, #05df72 0%, #047857 100%)' : 'transparent',
-                                color: isFfSelected ? '#07090e' : '#cbd5e1',
+                                background: isPrimarySelected ? 'linear-gradient(135deg, #05df72 0%, #047857 100%)' : 'transparent',
+                                color: isPrimarySelected ? '#07090e' : '#cbd5e1',
                                 border: 'none',
                                 fontWeight: 800,
                                 padding: '6px 14px'
                               }}
                             >
-                              🎮 Free Fire MAX
+                              🎮 external kernal
                             </button>
                           )
                         })()}
 
                         {registeredApps
-                          .filter((a) => a && a.name && !isCanonicalFreeFireAppRow(a))
+                          .filter((a) => a && a.name && !isCanonicalPrimaryAppRow(a))
                           .map((app) => {
                             const appKey = app.id || app.name
                             const isSelected = !isRegisteringConnectApp && (connectAppRecord ? connectAppRecord === app : connectSelectedApp.toLowerCase() === app.name.toLowerCase());
@@ -11719,7 +11720,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                     </div>
 
                     {/* Owner Action: Remove Registered App if currently selected */}
-                    {isOwner && !isRegisteringConnectApp && !isCanonicalFreeFireAppRow(connectAppRecord) && !isCanonicalFreeFireApp(effectiveConnectAppName) && (
+                    {isOwner && !isRegisteringConnectApp && !isCanonicalPrimaryAppRow(connectAppRecord) && !isCanonicalPrimaryApp(effectiveConnectAppName) && (
                       <div style={{ marginTop: '12px', display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '8px' }}>
                         <span style={{ fontSize: '12px', color: '#94a3b8' }}>
                           Target Application: <strong style={{ color: 'var(--accent-bright)' }}>{effectiveConnectAppName}</strong>
@@ -11738,9 +11739,9 @@ curl -X POST "https://greenvest.shop/connect" \\
                                 commitRegisteredAppsFromWrite(updated, commitVersion, opScope)
                                 if (!isRegistrySessionActive(opScope)) return
                                 if (connectSelectedAppRef.current.trim().toLowerCase() === deletingNameLower) {
-                                  setConnectSelectedApp((prev) => (prev.trim().toLowerCase() === deletingNameLower ? 'Free Fire MAX' : prev))
+                                  setConnectSelectedApp((prev) => (prev.trim().toLowerCase() === deletingNameLower ? PRIMARY_APP_NAME : prev))
                                   try {
-                                    localStorage.setItem('rymon_connect_selected_app', 'Free Fire MAX')
+                                    localStorage.setItem('rymon_connect_selected_app', PRIMARY_APP_NAME)
                                   } catch {}
                                 }
                                 showToast(`Removed "${effectiveConnectAppName}"`)
@@ -11930,7 +11931,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                       </div>
                     )}
 
-                    {/* Live App Version Control Deck (Works for Free Fire MAX & every custom app) */}
+                    {/* Live App Version Control Deck (Works for external kernal & every custom app) */}
                     {!isRegisteringConnectApp && (
                       <div
                         className="sg-card-box"
@@ -12073,7 +12074,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                                   version: liveEff.version,
                                   minVersion: liveEff.minVersion,
                                   versionMode: liveEff.versionMode,
-                                  snapshotMode: liveRow && isCanonicalFreeFireAppRow(liveRow) && !liveExplicit ? 'inherit' : liveEff.versionMode,
+                                  snapshotMode: liveRow && isCanonicalPrimaryAppRow(liveRow) && !liveExplicit ? 'inherit' : liveEff.versionMode,
                                   downloadUrl: liveDl
                                 }
                                 setConnectDraftVersion(liveEff.version)
@@ -12116,8 +12117,8 @@ curl -X POST "https://greenvest.shop/connect" \\
                           >
                             <div style={{ fontSize: '11.5px', color: '#fde68a', fontWeight: 600, flex: 1, minWidth: '200px' }}>
                               {pendingPolicyMirrorRetry.failedGlobalBaseline
-                                ? `Saved Free Fire MAX v${pendingPolicyMirrorRetry.version}, but Global Security Policy mirror needs confirmation (${pendingPolicyMirrorRetry.error}).`
-                                : `Saved Free Fire MAX v${pendingPolicyMirrorRetry.version}, but Global Security Policy baseline could not be verified (${pendingPolicyMirrorRetry.error}).`}
+                                ? `Saved external kernal v${pendingPolicyMirrorRetry.version}, but Global Security Policy mirror needs confirmation (${pendingPolicyMirrorRetry.error}).`
+                                : `Saved external kernal v${pendingPolicyMirrorRetry.version}, but Global Security Policy baseline could not be verified (${pendingPolicyMirrorRetry.error}).`}
                             </div>
                             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
                               <button
@@ -12532,7 +12533,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                                   type="button"
                                   onClick={() => {
                                     const matching = keysList.find(k =>
-                                      String(k?.game || 'Free Fire MAX').trim().toLowerCase() === effectiveConnectAppName.toLowerCase()
+                                      String(k?.game || PRIMARY_APP_NAME).trim().toLowerCase() === effectiveConnectAppName.toLowerCase()
                                     );
                                     const keyToPick = matching || keysList[0];
                                     setTestConnectKey(keyToPick.license_key);
@@ -12809,8 +12810,8 @@ curl -X POST "https://greenvest.shop/connect" \\
 
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '16px' }}>
                         {registeredApps.map((app) => {
-                          const isProtectedFfMax = isCanonicalFreeFireAppRow(app)
-                          const isFf = isProtectedFfMax
+                          const isProtectedPrimaryApp = isCanonicalPrimaryAppRow(app)
+                          const isFf = isProtectedPrimaryApp
                           const appKeys = keysList.filter((k) => (k.game || '').toLowerCase() === String(app?.name || '').toLowerCase())
                           const activeAppKeys = appKeys.filter(
                             (k) => !isLicenseEffectivelyPaused(k) && k.status === 'ACTIVE' && !isLicenseEffectivelyExpired(k)
@@ -13149,7 +13150,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                                       Full SDK
                                     </button>
 
-                                    {!isProtectedFfMax && (
+                                    {!isProtectedPrimaryApp && (
                                       <button
                                         type="button"
                                         onClick={() => handleDeleteApp(app)}
@@ -13542,7 +13543,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                       </div>
                       <div style={{ fontSize: '12px', color: '#94a3b8', lineHeight: '1.7' }}>
                         <p style={{ margin: '0 0 8px 0' }}>
-                          • <strong>Strict Cross-App Isolation:</strong> If a key is issued for <strong>Free Fire MAX</strong>, any attempt to use it on <strong>Tool X</strong> or other apps will be rejected with an <em>App Mismatch</em> error.
+                          • <strong>Strict Cross-App Isolation:</strong> If a key is issued for <strong>external kernal</strong>, any attempt to use it on <strong>Tool X</strong> or other apps will be rejected with an <em>App Mismatch</em> error.
                         </p>
                         <p style={{ margin: '0 0 8px 0' }}>
                           • <strong>Pure KeyAuth Architecture:</strong> Custom apps only perform license authentication, HWID lock, and expiration checks. Zero ESP, aimbot, or streamer remote overhead.
@@ -13568,7 +13569,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                           Connect Gateway SDK &amp; Code Snippets
                         </h3>
                         <div style={{ fontSize: '13px', color: '#94a3b8', marginTop: '2px' }}>
-                          Plug-and-play code snippets for <strong>{selectedSnippetApp?.name || 'Free Fire MAX'}</strong>. Drop into your project to authenticate keys in seconds.
+                          Plug-and-play code snippets for <strong>{selectedSnippetApp?.name || PRIMARY_APP_NAME}</strong>. Drop into your project to authenticate keys in seconds.
                         </div>
                       </div>
 
@@ -13600,9 +13601,9 @@ curl -X POST "https://greenvest.shop/connect" \\
                   {(() => {
                     const snippetAppRecord =
                       selectedSnippetApp ||
-                      registeredApps.find(isCanonicalFreeFireAppRow) ||
+                      registeredApps.find(isCanonicalPrimaryAppRow) ||
                       null
-                    const targetAppName = snippetAppRecord?.name || 'Free Fire MAX'
+                    const targetAppName = snippetAppRecord?.name || PRIMARY_APP_NAME
                     const targetSecret = getAppSecret(targetAppName, registeredApps)
                     const targetAppVersion = resolveEffectiveAppVersionPolicy(snippetAppRecord, committedSecurityPolicy).version
                     const snippetMap: Record<'curl' | 'java' | 'cpp' | 'csharp' | 'python', string> = {
@@ -13808,7 +13809,7 @@ else:
               const boundHwid = targetLic?.device_hwid || ''
               const clientLimit = securityPolicy.client_hwid_limit_per_day ?? 1
               const portalAppRecord = registeredApps.find(
-                (a) => String(a?.name || '').trim().toLowerCase() === String(targetLic?.game || 'Free Fire MAX').trim().toLowerCase()
+                (a) => String(a?.name || '').trim().toLowerCase() === String(targetLic?.game || PRIMARY_APP_NAME).trim().toLowerCase()
               ) || null
               const portalAppVersion = resolveEffectiveAppVersionPolicy(portalAppRecord, committedSecurityPolicy).version
 
@@ -14068,8 +14069,8 @@ else:
                         <span style={{ color: '#64748b' }}>// Required JSON POST Parameters (version optional unless enforced):</span><br />
                         <span style={{ color: '#94a3b8' }}>"user_key"</span>: <span style={{ color: '#34d399' }}>"{currentKey || 'YOUR_LICENSE_KEY'}"</span>,<br />
                         <span style={{ color: '#94a3b8' }}>"serial"</span>: <span style={{ color: '#34d399' }}>"DEVICE_UNIQUE_HWID_OR_SERIAL"</span>,<br />
-                        <span style={{ color: '#94a3b8' }}>"app"</span>: <span style={{ color: '#34d399' }}>"{targetLic?.game || 'Free Fire MAX'}"</span>,<br />
-                        <span style={{ color: '#94a3b8' }}>"secret"</span>: <span style={{ color: '#34d399' }}>"{isRootOwner ? getAppSecret(targetLic?.game || 'Free Fire MAX', registeredApps) : 'YOUR_APP_SECRET'}"</span>,<br />
+                        <span style={{ color: '#94a3b8' }}>"app"</span>: <span style={{ color: '#34d399' }}>"{targetLic?.game || PRIMARY_APP_NAME}"</span>,<br />
+                        <span style={{ color: '#94a3b8' }}>"secret"</span>: <span style={{ color: '#34d399' }}>"{isRootOwner ? getAppSecret(targetLic?.game || PRIMARY_APP_NAME, registeredApps) : 'YOUR_APP_SECRET'}"</span>,<br />
                         <span style={{ color: '#94a3b8' }}>"version"</span>: <span style={{ color: '#fbbf24' }}>"{portalAppVersion}"</span>
                       </div>
                     </div>
@@ -14318,7 +14319,7 @@ else:
                     onChange={(e) => setEditAppVersionMode(e.target.value as KeyAuthVersionMode | 'inherit')}
                     style={{ ...styles.selectInput, width: '100%' }}
                   >
-                    {isCanonicalFreeFireAppRow(editingApp) && (
+                    {isCanonicalPrimaryAppRow(editingApp) && (
                       <option value="inherit">🔄 Inherit Global Security Policy (Settings Tab)</option>
                     )}
                     <option value="optional">🟢 Allow Old + New (Optional Update Only)</option>
@@ -14398,7 +14399,7 @@ else:
                 </div>
               </div>
 
-              {pendingPolicyMirrorRetry && isCanonicalFreeFireAppRow(editingApp) && (
+              {pendingPolicyMirrorRetry && isCanonicalPrimaryAppRow(editingApp) && (
                 <div
                   style={{
                     marginTop: '14px',
@@ -14522,13 +14523,13 @@ else:
                               String(a?.name || '').toLowerCase() === String(targetAppName).toLowerCase()
                           )
                           if (liveRow) applyEditorStateFromRow(liveRow, effectivePolicy)
-                          if (isCanonicalFreeFireAppRow(editingApp)) {
+                          if (isCanonicalPrimaryAppRow(editingApp)) {
                             clearObsoletePendingRetry(liveRow, effectivePolicy)
                           }
                           showToast(`⚠️ ${targetAppName} version settings were modified in another session. Refreshed latest settings; review before saving.`)
                           return
                         }
-                        if (isCanonicalFreeFireAppRow(editingApp)) {
+                        if (isCanonicalPrimaryAppRow(editingApp)) {
                           setUnfinishedGlobalMirrorPending(false)
                           setPendingPolicyMirrorRetry(null)
                         }
@@ -14609,7 +14610,7 @@ else:
                           findRegisteredAppEntry(updated, targetAppKey) ||
                           findRegisteredAppEntry(updated, targetAppName)
                         if (liveRow) applyEditorStateFromRow(liveRow, effectivePolicy)
-                        if (isCanonicalFreeFireAppRow(editingApp) && versionPolicyEdited) {
+                        if (isCanonicalPrimaryAppRow(editingApp) && versionPolicyEdited) {
                           clearObsoletePendingRetry(liveRow, effectivePolicy)
                         }
                         showToast(`⚠️ ${targetAppName} version settings were modified in another session. Refreshed latest settings; review before saving.`)
@@ -14632,7 +14633,7 @@ else:
                         showToast(`⚠️ Saved ${targetAppName} config, but failed to mirror Global Security Policy. Use reconcile option below.`)
                         return
                       }
-                      if (isCanonicalFreeFireAppRow(editingApp) && versionPolicyEdited) {
+                      if (isCanonicalPrimaryAppRow(editingApp) && versionPolicyEdited) {
                         setUnfinishedGlobalMirrorPending(false)
                         setPendingPolicyMirrorRetry(null)
                       }
@@ -15555,23 +15556,23 @@ else:
                 Select exactly which applications and capabilities <strong>@{appPermModalUser.username}</strong> can access. Unchecked apps are completely blocked on both UI and server RPC.
               </div>
 
-              {/* Free Fire MAX Explicit Toggle (Revocable!) */}
+              {/* Primary App Explicit Toggle (Revocable!) */}
               <div
                 style={{
                   padding: '10px 12px',
                   borderRadius: '8px',
-                  background: appPermAllowFfMax ? 'rgba(249, 115, 22, 0.14)' : 'rgba(255, 255, 255, 0.03)',
-                  border: appPermAllowFfMax ? '1px solid rgba(249, 115, 22, 0.45)' : '1px solid rgba(255, 255, 255, 0.08)',
+                  background: appPermAllowPrimaryApp ? 'rgba(249, 115, 22, 0.14)' : 'rgba(255, 255, 255, 0.03)',
+                  border: appPermAllowPrimaryApp ? '1px solid rgba(249, 115, 22, 0.45)' : '1px solid rgba(255, 255, 255, 0.08)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   cursor: 'pointer'
                 }}
-                onClick={() => setAppPermAllowFfMax(!appPermAllowFfMax)}
+                onClick={() => setAppPermAllowPrimaryApp(!appPermAllowPrimaryApp)}
               >
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: appPermAllowFfMax ? '#fb923c' : '#94a3b8' }}>
-                    🔥 Free Fire MAX (Primary App)
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: appPermAllowPrimaryApp ? '#fb923c' : '#94a3b8' }}>
+                    🎮 external kernal (Primary App)
                   </div>
                   <div style={{ fontSize: '10.5px', color: '#64748b' }}>
                     Uncheck to restrict this account to custom KeyAuth apps only
@@ -15579,8 +15580,8 @@ else:
                 </div>
                 <input
                   type="checkbox"
-                  checked={appPermAllowFfMax}
-                  onChange={(e) => setAppPermAllowFfMax(e.target.checked)}
+                  checked={appPermAllowPrimaryApp}
+                  onChange={(e) => setAppPermAllowPrimaryApp(e.target.checked)}
                   onClick={(e) => e.stopPropagation()}
                   style={{ width: '17px', height: '17px', cursor: 'pointer', accentColor: '#fb923c' }}
                 />
@@ -15624,13 +15625,13 @@ else:
                     Registered Custom Applications:
                   </div>
 
-                  {registeredApps.filter((a) => a && a.name && !isCanonicalFreeFireApp(a.name) && !isCanonicalFreeFireApp(a.id)).length === 0 ? (
+                  {registeredApps.filter((a) => a && a.name && !isCanonicalPrimaryApp(a.name) && !isCanonicalPrimaryApp(a.id)).length === 0 ? (
                     <div style={{ fontSize: '11.5px', color: '#64748b', padding: '10px 12px', borderRadius: '8px', background: 'rgba(15, 23, 42, 0.6)', border: '1px dashed rgba(148, 163, 184, 0.25)' }}>
                       No custom apps registered yet. Add apps under the <strong>Apps</strong> tab first.
                     </div>
                   ) : (
                     registeredApps
-                      .filter((a) => a && a.name && !isCanonicalFreeFireApp(a.name) && !isCanonicalFreeFireApp(a.id))
+                      .filter((a) => a && a.name && !isCanonicalPrimaryApp(a.name) && !isCanonicalPrimaryApp(a.id))
                       .map((app) => {
                         const isChecked = appPermSelectedApps.some((a) => a.toLowerCase() === app.name.toLowerCase())
                         return (

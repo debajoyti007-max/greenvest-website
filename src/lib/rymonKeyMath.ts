@@ -539,7 +539,7 @@ export function resolveEffectiveAppVersionPolicy(
   versionMode: KeyAuthVersionMode
   forceUpdate: boolean
 } {
-  const isPrimaryApk = isCanonicalFreeFireAppRow(app)
+  const isPrimaryApk = isCanonicalPrimaryAppRow(app)
   const policyLatest = String(policy?.apk_latest_version || '').trim()
   const policyMin = String(policy?.apk_min_version || '').trim()
   const appVersion = String(app?.version || '').trim() || '1.0.0'
@@ -569,7 +569,7 @@ export function resolveEffectiveAppVersionPolicy(
       enforcedVersion = minVersion
     }
   } else {
-    // Isolate non-primary KeyAuth apps so global Free Fire MAX policy does not force-update them.
+    // Isolate non-primary KeyAuth apps so global primary policy does not force-update them.
     // When primary app inherits global Security Policy with apk_min_version < apk_latest_version, honor minimum mode.
     forceUpdate = isPrimaryApk ? Boolean(policy?.apk_force_update) : false
     versionMode = deriveVersionModeFromForce(version, minVersion, forceUpdate)
@@ -594,7 +594,7 @@ export interface RymonPermissionsMathShape {
   security?: boolean
   allow_custom_apps?: boolean
   allowed_apps?: string[]
-  allow_ff_max?: boolean
+  allow_primary_app?: boolean
   app_access_explicit?: boolean
   allow_trial_keys?: boolean | null
   allow_multi_device?: boolean | null
@@ -625,22 +625,25 @@ export interface RymonRolePolicyMathShape {
   reseller_max_bulk_limit?: number
 }
 
-/** Matches only the canonical Free Fire MAX primary app (never arbitrary custom names containing "free fire"). */
-export function isCanonicalFreeFireApp(appName?: string | null): boolean {
+export const PRIMARY_APP_ID = 'external_kernal_qr5v'
+export const PRIMARY_APP_NAME = 'external kernal'
+
+/** Matches only the canonical primary app (external kernal / external_kernal_qr5v). */
+export function isCanonicalPrimaryApp(appName?: string | null): boolean {
   const lower = String(appName || '').trim().toLowerCase()
-  return lower === 'free fire max' || lower === 'ff_max' || lower === 'ffmax'
+  return lower === PRIMARY_APP_NAME || lower === PRIMARY_APP_ID
 }
 
-/** Matches canonical Free Fire MAX whether passed a RegisteredApp-like object or name/id string. */
-export function isCanonicalFreeFireAppRow(
+/** Matches canonical primary app whether passed a RegisteredApp-like object or name/id string. */
+export function isCanonicalPrimaryAppRow(
   app?: { id?: string | null; name?: string | null } | string | null
 ): boolean {
   if (!app) return false
-  if (typeof app === 'string') return isCanonicalFreeFireApp(app)
-  return isCanonicalFreeFireApp(app.id) || isCanonicalFreeFireApp(app.name)
+  if (typeof app === 'string') return isCanonicalPrimaryApp(app)
+  return isCanonicalPrimaryApp(app.id) || isCanonicalPrimaryApp(app.name)
 }
 
-/** Looks up a registered app by exact normalized ID first (with ff_max alias), then by name. */
+/** Looks up a registered app by exact normalized ID first (with primary app alias), then by name. */
 export function findRegisteredAppEntry<T extends RymonAppAccessMetaShape>(
   apps?: T[] | null,
   appIdOrName?: string | null
@@ -649,9 +652,9 @@ export function findRegisteredAppEntry<T extends RymonAppAccessMetaShape>(
   if (!target || !Array.isArray(apps)) return undefined
   const byId = apps.find((a) => a && String(a.id || '').trim().toLowerCase() === target)
   if (byId) return byId
-  if (isCanonicalFreeFireApp(target)) {
-    const byFfAlias = apps.find((a) => a && isCanonicalFreeFireAppRow(a))
-    if (byFfAlias) return byFfAlias
+  if (isCanonicalPrimaryApp(target)) {
+    const byPrimaryAlias = apps.find((a) => a && isCanonicalPrimaryAppRow(a))
+    if (byPrimaryAlias) return byPrimaryAlias
   }
   return apps.find((a) => a && String(a.name || '').trim().toLowerCase() === target)
 }
@@ -683,7 +686,7 @@ function isAppListedInAllowList(
 
 /**
  * Checks whether a staff account is authorized to generate keys for targetApp.
- * Supports revoking Free Fire MAX individually (allow_ff_max: false), explicit per-app
+ * Supports revoking the primary app (allow_primary_app: false), explicit per-app
  * checklists (app_access_explicit), and legacy pre-migration defaults.
  */
 export function isUserAllowedForApp(
@@ -699,12 +702,12 @@ export function isUserAllowedForApp(
 
   const perms = user.permissions || {}
   const allowedList = Array.isArray(perms.allowed_apps) ? perms.allowed_apps : []
-  const cleanTarget = String(targetApp || 'Free Fire MAX').trim() || 'Free Fire MAX'
+  const cleanTarget = String(targetApp || PRIMARY_APP_NAME).trim() || PRIMARY_APP_NAME
 
-  if (isCanonicalFreeFireApp(cleanTarget)) {
-    if (typeof perms.allow_ff_max === 'boolean') return perms.allow_ff_max
+  if (isCanonicalPrimaryApp(cleanTarget)) {
+    if (typeof perms.allow_primary_app === 'boolean') return perms.allow_primary_app
     if (perms.app_access_explicit === true) {
-      return isAppListedInAllowList(allowedList, 'Free Fire MAX', registeredApps)
+      return isAppListedInAllowList(allowedList, PRIMARY_APP_NAME, registeredApps)
     }
     return true
   }
@@ -743,22 +746,22 @@ export function getPermittedAppsForUser<T extends RymonAppAccessMetaShape>(
 ): T[] {
   const source = Array.isArray(registeredApps) && registeredApps.length > 0
     ? registeredApps
-    : ([{ id: 'ff_max', name: 'Free Fire MAX', status: 'ACTIVE', icon: '🔥' }] as T[])
+    : ([{ id: PRIMARY_APP_ID, name: PRIMARY_APP_NAME, status: 'ACTIVE', icon: '🎮' }] as T[])
 
   const seen = new Set<string>()
   const result: T[] = []
-  const hasFfInList = source.some((a) => isCanonicalFreeFireApp(a?.name) || isCanonicalFreeFireApp(a?.id))
-  const listWithFf = hasFfInList
+  const hasPrimaryInList = source.some((a) => isCanonicalPrimaryApp(a?.name) || isCanonicalPrimaryApp(a?.id))
+  const listWithPrimary = hasPrimaryInList
     ? source
-    : ([{ id: 'ff_max', name: 'Free Fire MAX', status: 'ACTIVE', icon: '🔥' } as T, ...source])
+    : ([{ id: PRIMARY_APP_ID, name: PRIMARY_APP_NAME, status: 'ACTIVE', icon: '🎮' } as T, ...source])
 
-  for (const app of listWithFf) {
+  for (const app of listWithPrimary) {
     const cleanName = String(app?.name || '').trim()
     if (!cleanName) continue
     const key = cleanName.toLowerCase()
     if (seen.has(key)) continue
     seen.add(key)
-    if (isUserAllowedForApp(user, cleanName, policy, listWithFf)) {
+    if (isUserAllowedForApp(user, cleanName, policy, listWithPrimary)) {
       result.push(app)
     }
   }
@@ -770,14 +773,14 @@ export function formatUserAppAccessBadge(
   user?: RymonAccountMathShape | null,
   registeredApps?: RymonAppAccessMetaShape[],
   policy?: RymonRolePolicyMathShape | null
-): { label: string; tone: 'cyan' | 'emerald' | 'amber' | 'red'; hasAny: boolean; allowFfMax: boolean } {
+): { label: string; tone: 'cyan' | 'emerald' | 'amber' | 'red'; hasAny: boolean; allowPrimaryApp: boolean } {
   const perms = user?.permissions || {}
-  const allowFf = isUserAllowedForApp(user, 'Free Fire MAX', policy, undefined)
+  const allowPrimary = isUserAllowedForApp(user, PRIMARY_APP_NAME, policy, undefined)
   const customApps = (Array.isArray(registeredApps) ? registeredApps : []).filter(
-    (a) => a?.name && !isCanonicalFreeFireApp(a.name) && !isCanonicalFreeFireApp(a.id)
+    (a) => a?.name && !isCanonicalPrimaryApp(a.name) && !isCanonicalPrimaryApp(a.id)
   )
   const allowedExplicit = Array.isArray(perms.allowed_apps)
-    ? perms.allowed_apps.filter((n) => n && !isCanonicalFreeFireApp(n))
+    ? perms.allowed_apps.filter((n) => n && !isCanonicalPrimaryApp(n))
     : []
 
   const wildcardViaUser = perms.allow_custom_apps === true
@@ -796,36 +799,36 @@ export function formatUserAppAccessBadge(
 
   if (wildcardViaUser) {
     return {
-      label: allowFf ? '✨ All Apps' : '✨ Custom Only (No FF)',
+      label: allowPrimary ? '✨ All Apps' : '✨ Custom Only',
       tone: 'cyan',
       hasAny: true,
-      allowFfMax: allowFf
+      allowPrimaryApp: allowPrimary
     }
   }
 
   if (customCount > 0) {
     const firstCustom = permittedCustomNames[0] || allowedExplicit[0] || 'Custom'
-    const prefix = roleCustomEnabled ? '🌐 Role' : allowFf ? '🛡️' : '🎯'
-    const label = allowFf
-      ? `${prefix} FF + ${firstCustom}${customCount > 1 ? ` (+${customCount - 1})` : ''}`
+    const prefix = roleCustomEnabled ? '🌐 Role' : allowPrimary ? '🛡️' : '🎯'
+    const label = allowPrimary
+      ? `${prefix} Primary + ${firstCustom}${customCount > 1 ? ` (+${customCount - 1})` : ''}`
       : `${prefix} ${firstCustom}${customCount > 1 ? ` (${customCount})` : ' Only'}`
-    return { label, tone: 'emerald', hasAny: true, allowFfMax: allowFf }
+    return { label, tone: 'emerald', hasAny: true, allowPrimaryApp: allowPrimary }
   }
 
   if (roleCustomEnabled) {
     return {
-      label: allowFf ? '🌐 Role All + FF' : '🌐 Role Custom Only',
+      label: allowPrimary ? '🌐 Role All + Primary' : '🌐 Role Custom Only',
       tone: 'cyan',
       hasAny: true,
-      allowFfMax: allowFf
+      allowPrimaryApp: allowPrimary
     }
   }
 
-  if (allowFf) {
-    return { label: '🔥 FF MAX Only', tone: 'amber', hasAny: true, allowFfMax: true }
+  if (allowPrimary) {
+    return { label: `🎮 ${PRIMARY_APP_NAME} Only`, tone: 'amber', hasAny: true, allowPrimaryApp: true }
   }
 
-  return { label: '🚫 No Apps', tone: 'red', hasAny: false, allowFfMax: false }
+  return { label: '🚫 No Apps', tone: 'red', hasAny: false, allowPrimaryApp: false }
 }
 
 /** Resolves effective per-user generation, trial, device, and batch caps matching SQL 1:1. */
@@ -909,15 +912,15 @@ export function resolveEffectivePriceMap(params: {
   }
 
   const cleanGame = String(params.game || '').trim()
-  const canonicalGame = !cleanGame || isCanonicalFreeFireApp(cleanGame) ? 'free fire max' : cleanGame.toLowerCase()
-  const isFf = canonicalGame === 'free fire max'
+  const canonicalGame = !cleanGame || isCanonicalPrimaryApp(cleanGame) ? PRIMARY_APP_NAME : cleanGame.toLowerCase()
+  const isPrimary = canonicalGame === PRIMARY_APP_NAME
 
   const appOverride = findMapCI(params.appPricesMap, canonicalGame)
   const cleanUser = String(params.username || '').trim().toLowerCase()
   const userGenericOverride = cleanUser ? findMapCI(params.userCustomPrices, cleanUser) : undefined
   const userAppOverride = cleanUser ? findMapCI(params.userCustomPrices, `${cleanUser}::${canonicalGame}`) : undefined
 
-  if (isFf) {
+  if (isPrimary) {
     return {
       ...base,
       ...(appOverride || {}),

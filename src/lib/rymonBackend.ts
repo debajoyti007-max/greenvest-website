@@ -22,8 +22,10 @@ import {
   deriveVersionModeFromForce,
   resolveEffectiveAppVersionPolicy,
   type RymonPermissionsMathShape,
-  isCanonicalFreeFireApp,
-  isCanonicalFreeFireAppRow,
+  PRIMARY_APP_ID,
+  PRIMARY_APP_NAME,
+  isCanonicalPrimaryApp,
+  isCanonicalPrimaryAppRow,
   findRegisteredAppEntry,
   isUserAllowedForApp,
   getPermittedAppsForUser,
@@ -60,8 +62,10 @@ export {
   deriveVersionModeFromForce,
   resolveEffectiveAppVersionPolicy,
   type RymonPermissionsMathShape,
-  isCanonicalFreeFireApp,
-  isCanonicalFreeFireAppRow,
+  PRIMARY_APP_ID,
+  PRIMARY_APP_NAME,
+  isCanonicalPrimaryApp,
+  isCanonicalPrimaryAppRow,
   findRegisteredAppEntry,
   isUserAllowedForApp,
   getPermittedAppsForUser,
@@ -467,7 +471,7 @@ const SOVEREIGN_FALLBACK_LICENSES: RymonLicense[] = [
   {
     id: 38505,
     license_key: 'RYMON-FF-94A2-9981',
-    game: 'Free Fire MAX',
+    game: 'external kernal',
     plan_duration: '1 Day',
     creator_username: 'debajoyti',
     devices_used: 2,
@@ -479,7 +483,7 @@ const SOVEREIGN_FALLBACK_LICENSES: RymonLicense[] = [
   {
     id: 38504,
     license_key: 'RYMON-FF-4482-1092',
-    game: 'Free Fire MAX',
+    game: 'external kernal',
     plan_duration: '30 Days',
     creator_username: 'debajoyti',
     devices_used: 0,
@@ -491,7 +495,7 @@ const SOVEREIGN_FALLBACK_LICENSES: RymonLicense[] = [
   {
     id: 38503,
     license_key: 'RYMON-FF-7719-2041',
-    game: 'Free Fire MAX',
+    game: 'external kernal',
     plan_duration: '30 Days',
     creator_username: 'debajoyti',
     devices_used: 0,
@@ -503,7 +507,7 @@ const SOVEREIGN_FALLBACK_LICENSES: RymonLicense[] = [
   {
     id: 38502,
     license_key: 'RYMON-FF-3108-8842',
-    game: 'Free Fire MAX',
+    game: 'external kernal',
     plan_duration: '1 Day',
     creator_username: 'debajoyti',
     devices_used: 1,
@@ -515,7 +519,7 @@ const SOVEREIGN_FALLBACK_LICENSES: RymonLicense[] = [
   {
     id: 38501,
     license_key: 'RYMON-FF-8491-3004',
-    game: 'Free Fire MAX',
+    game: 'external kernal',
     plan_duration: '30 Days',
     creator_username: 'debajoyti',
     devices_used: 1,
@@ -527,7 +531,7 @@ const SOVEREIGN_FALLBACK_LICENSES: RymonLicense[] = [
   {
     id: 38500,
     license_key: 'RYMON-FF-1190-7734',
-    game: 'Free Fire MAX',
+    game: 'external kernal',
     plan_duration: '7 Days',
     creator_username: 'debajoyti',
     devices_used: 0,
@@ -539,7 +543,7 @@ const SOVEREIGN_FALLBACK_LICENSES: RymonLicense[] = [
   {
     id: 38499,
     license_key: 'RYMON-FF-9920-4100',
-    game: 'Free Fire MAX',
+    game: 'external kernal',
     plan_duration: '1 Day',
     creator_username: 'debajoyti',
     devices_used: 1,
@@ -555,7 +559,7 @@ const SOVEREIGN_FALLBACK_ACTIVITIES: RymonActivity[] = [
     id: 1,
     title: 'Ticket #387',
     event_type: 'KEY_GENERATED',
-    game: 'Free Fire MAX',
+    game: 'external kernal',
     details: '1 Day • 300 Device(s)',
     actor_username: 'debajoyti',
     status: 'SUCCESS',
@@ -565,7 +569,7 @@ const SOVEREIGN_FALLBACK_ACTIVITIES: RymonActivity[] = [
     id: 2,
     title: 'Ticket #386',
     event_type: 'KEY_GENERATED',
-    game: 'Free Fire MAX',
+    game: 'external kernal',
     details: '30 Days • 1 Device(s)',
     actor_username: 'debajoyti',
     status: 'SUCCESS',
@@ -575,7 +579,7 @@ const SOVEREIGN_FALLBACK_ACTIVITIES: RymonActivity[] = [
     id: 3,
     title: 'Ticket #385',
     event_type: 'KEY_GENERATED',
-    game: 'Free Fire MAX',
+    game: 'external kernal',
     details: '30 Days • 1 Device(s)',
     actor_username: 'debajoyti',
     status: 'SUCCESS',
@@ -585,7 +589,7 @@ const SOVEREIGN_FALLBACK_ACTIVITIES: RymonActivity[] = [
     id: 4,
     title: 'Ticket #384',
     event_type: 'KEY_GENERATED',
-    game: 'Free Fire MAX',
+    game: 'external kernal',
     details: '7 Days • 1 Device(s)',
     actor_username: 'debajoyti',
     status: 'SUCCESS',
@@ -691,8 +695,8 @@ function evaluateClientVersionGate(
     } {
   const effectiveAppRow =
     matchedApp ||
-    (isCanonicalFreeFireApp(appName)
-      ? ({ id: 'app_ff_max', name: 'Free Fire MAX' } as RegisteredApp)
+    (isCanonicalPrimaryApp(appName)
+      ? ({ id: PRIMARY_APP_ID, name: PRIMARY_APP_NAME } as RegisteredApp)
       : matchedApp)
   const verPolicy = resolveEffectiveAppVersionPolicy(effectiveAppRow, policy)
   if (!verPolicy.forceUpdate) {
@@ -870,7 +874,7 @@ export async function verifyLicenseKey(
             return {
               valid: true,
               key: webRes.key,
-              game: webRes.game || 'Free Fire MAX',
+              game: webRes.game || PRIMARY_APP_NAME,
               plan: webRes.plan || '30 Days',
               status: webRes.status,
               isPaused: Boolean(webRes.is_paused),
@@ -902,7 +906,7 @@ export async function verifyLicenseKey(
       return {
         valid: true,
         key: matched.license_key,
-        game: matched.game || 'Free Fire MAX',
+        game: matched.game || PRIMARY_APP_NAME,
         plan: matched.plan_duration,
         status: isPaused ? 'PAUSED' : matched.status,
         isPaused,
@@ -1013,7 +1017,7 @@ export async function verifyLicenseKey(
     if (effectiveSecret !== expectedSec) {
       return { valid: false, error: `Invalid App Secret for "${effectiveApp}".` }
     }
-    const licGame = (matched.game || 'Free Fire MAX').trim()
+    const licGame = (matched.game || PRIMARY_APP_NAME).trim()
     if (!['UNIVERSAL', 'ALL', 'ANY', 'GLOBAL'].includes(licGame.toUpperCase()) && licGame.toLowerCase() !== effectiveApp.toLowerCase()) {
       return { valid: false, error: `App Mismatch! This key is only valid for "${licGame}", not "${effectiveApp}".` }
     }
@@ -1599,7 +1603,7 @@ export function getAllAppPriceMaps(): Record<string, Record<string, number>> {
 
 export function getAppPriceMap(appName: string): Record<string, number> | null {
   if (!appName) return null
-  const cleanApp = isCanonicalFreeFireApp(appName) ? 'free fire max' : appName.trim().toLowerCase()
+  const cleanApp = isCanonicalPrimaryApp(appName) ? PRIMARY_APP_NAME : appName.trim().toLowerCase()
   const all = getAllAppPriceMaps()
   const key = Object.keys(all).find((k) => k.trim().toLowerCase() === cleanApp)
   return key ? all[key] : null
@@ -1627,7 +1631,7 @@ export async function saveAppPriceMapWithSync(
     if (!isCurrentSessionRootOwner()) {
       return { success: false, prices: prev, error: 'Root Owner (@debajoyti) access required.' }
     }
-    const cleanKey = isCanonicalFreeFireApp(appName) ? 'free fire max' : appName.trim().toLowerCase()
+    const cleanKey = isCanonicalPrimaryApp(appName) ? PRIMARY_APP_NAME : appName.trim().toLowerCase()
     const all = getAllAppPriceMaps()
     const existingKey = Object.keys(all).find((k) => k.trim().toLowerCase() === cleanKey) || cleanKey
     const base = getGlobalPriceMap()
@@ -1693,7 +1697,7 @@ export async function clearAppPriceMapWithSync(
       return { success: false, error: 'Root Owner (@debajoyti) access required.' }
     }
     if (!appName) return { success: true }
-    const cleanKey = isCanonicalFreeFireApp(appName) ? 'free fire max' : appName.trim().toLowerCase()
+    const cleanKey = isCanonicalPrimaryApp(appName) ? PRIMARY_APP_NAME : appName.trim().toLowerCase()
     const all = getAllAppPriceMaps()
     const existingKey = Object.keys(all).find((k) => k.trim().toLowerCase() === cleanKey)
     const localNext = { ...all }
@@ -1753,7 +1757,7 @@ export function saveAppPriceMap(
     return getAppPriceMap(appName) || getGlobalPriceMap()
   }
   invalidatePricingCache()
-  const cleanKey = isCanonicalFreeFireApp(appName) ? 'free fire max' : appName.trim().toLowerCase()
+  const cleanKey = isCanonicalPrimaryApp(appName) ? PRIMARY_APP_NAME : appName.trim().toLowerCase()
   const all = getAllAppPriceMaps()
   const existingKey = Object.keys(all).find((k) => k.trim().toLowerCase() === cleanKey) || cleanKey
   const base = getGlobalPriceMap()
@@ -1793,7 +1797,7 @@ export function clearAppPriceMap(appName: string): void {
   if (!isCurrentSessionRootOwner()) return
   invalidatePricingCache()
   if (!appName) return
-  const cleanKey = isCanonicalFreeFireApp(appName) ? 'free fire max' : appName.trim().toLowerCase()
+  const cleanKey = isCanonicalPrimaryApp(appName) ? PRIMARY_APP_NAME : appName.trim().toLowerCase()
   const all = getAllAppPriceMaps()
   const existingKey = Object.keys(all).find((k) => k.trim().toLowerCase() === cleanKey)
   if (existingKey) {
@@ -1962,7 +1966,7 @@ export async function generateLicenseKeyBackend(params: {
     DEFAULT_KEY_PRICES[normalizedDuration] ??
     35
 
-  const isFf = isCanonicalFreeFireApp(game)
+  const isPrimary = isCanonicalPrimaryApp(game)
   const policy = getSovereignSecurityPolicy()
   const appsList = await fetchRegisteredApps().catch(() => getLocalRegisteredApps())
   const limits = resolveUserLimits(creator, policy)
@@ -1974,7 +1978,7 @@ export async function generateLicenseKeyBackend(params: {
     }
   }
 
-  // 1A. Exclusive Per-App Permission Enforcement (Free Fire MAX + Custom Registered Apps)
+  // 1A. Exclusive Per-App Permission Enforcement (primary app + Custom Registered Apps)
   if (!isUserAllowedForApp(creator, game, policy, appsList)) {
     return {
       success: false,
@@ -2015,7 +2019,7 @@ export async function generateLicenseKeyBackend(params: {
     }
   }
   let gameTag = 'APP'
-  if (isFf) gameTag = 'FF'
+  if (isPrimary) gameTag = 'EK'
   else {
     const clean = game.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
     gameTag = clean.length >= 2 ? clean.substring(0, 2) : 'APP'
@@ -2308,7 +2312,7 @@ export interface SovereignSecurityPolicy {
   apk_force_update: boolean // default true
   apk_release_notes: string
   // Owner Multi-App & Reseller Generation Restrictions
-  allow_reseller_custom_apps: boolean // default false (Resellers restricted to Free Fire MAX only)
+  allow_reseller_custom_apps: boolean // default false (Resellers restricted to primary app only)
   allow_admin_custom_apps: boolean    // default true (Admins can generate custom app keys)
   reseller_max_devices_limit: number  // default 1 (Max devices allowed per key for resellers)
   reseller_max_bulk_limit: number     // default 10 (Max keys generated in one batch by reseller)
@@ -2551,28 +2555,28 @@ export async function saveSovereignSecurityPolicy(
 
         try {
           const currentApps = await fetchRegisteredAppsForCurrentMode(session)
-          const ffMax = currentApps.find(isCanonicalFreeFireAppRow)
-          const ffHasExplicit = Boolean(ffMax?.version_mode) || typeof ffMax?.force_update === 'boolean'
-          const needsFfMirror =
-            ffHasExplicit &&
-            (String(ffMax?.version || '').trim() !== latestVer ||
-              String(ffMax?.min_version || '').trim() !== minVer ||
-              String(ffMax?.version_mode || '') !== desiredMode ||
-              Boolean(ffMax?.force_update) !== force)
+          const primaryApp = currentApps.find(isCanonicalPrimaryAppRow)
+          const primaryHasExplicit = Boolean(primaryApp?.version_mode) || typeof primaryApp?.force_update === 'boolean'
+          const needsPrimaryMirror =
+            primaryHasExplicit &&
+            (String(primaryApp?.version || '').trim() !== latestVer ||
+              String(primaryApp?.min_version || '').trim() !== minVer ||
+              String(primaryApp?.version_mode || '') !== desiredMode ||
+              Boolean(primaryApp?.force_update) !== force)
 
-          if (needsFfMirror) {
+          if (needsPrimaryMirror) {
             if (getCurrentSessionIdentity().scopeId !== session.scopeId) {
               return {
                 success: false,
                 partialSyncError: true,
                 policy: next,
-                error: 'Global security policy saved, but your session changed before syncing Free Fire MAX.'
+                error: `Global security policy saved, but your session changed before syncing ${PRIMARY_APP_NAME}.`
               }
             }
             const mirrored = await updateRegisteredAppInLock(
               session,
               currentApps,
-              ffMax?.id || ffMax?.name || 'Free Fire MAX',
+              primaryApp?.id || primaryApp?.name || PRIMARY_APP_NAME,
               {
                 version: latestVer,
                 min_version: minVer,
@@ -2599,12 +2603,12 @@ export async function saveSovereignSecurityPolicy(
             commitVersion: getRegisteredAppsCommitVersion()
           }
         } catch (syncErr: unknown) {
-          const syncMsg = syncErr instanceof Error ? syncErr.message : 'Unable to sync Free Fire MAX app version policy'
+          const syncMsg = syncErr instanceof Error ? syncErr.message : `Unable to sync ${PRIMARY_APP_NAME} app version policy`
           return {
             success: false,
             partialSyncError: true,
             policy: next,
-            error: `Global policy saved, but Free Fire MAX sync failed (${syncMsg}). Save again to retry.`
+            error: `Global policy saved, but ${PRIMARY_APP_NAME} sync failed (${syncMsg}). Save again to retry.`
           }
         }
       }
@@ -4485,7 +4489,7 @@ export async function selfServiceResetKeyHwidBackend(
               `👑 <b>OWNER OVERRIDE — HWID RESET COMPLETE</b>`,
               ``,
               `• <b>Key:</b> <code>${exactKey}</code>`,
-              `• <b>Game:</b> ${rpcRes.game || 'Free Fire MAX'}`,
+              `• <b>Game:</b> ${rpcRes.game || PRIMARY_APP_NAME}`,
               `• <b>Device Lock:</b> Cleared (Unbound)`,
               `• <b>Customer Daily Quota:</b> Restored to ${effectiveLimit} / ${effectiveLimit} today`,
               `• <b>Timer:</b> Preserved`
@@ -4494,7 +4498,7 @@ export async function selfServiceResetKeyHwidBackend(
               `✅ <b>KEY HWID RESET SUCCESSFUL!</b>`,
               ``,
               `• <b>Key:</b> <code>${exactKey}</code>`,
-              `• <b>Game:</b> ${rpcRes.game || 'Free Fire MAX'} (${rpcRes.plan_duration || ''})`,
+              `• <b>Game:</b> ${rpcRes.game || PRIMARY_APP_NAME} (${rpcRes.plan_duration || ''})`,
               `• <b>Device Lock:</b> Unbound (Ready for new login)`,
               `• <b>Daily Resets Used:</b> ${usedToday} / ${effectiveLimit} today (<b>${remainingResets} left today</b>)`,
               `• <b>Expiry Timer:</b> Preserved`
@@ -4896,20 +4900,20 @@ export async function createReferralCode(
     const actorPolicy = getSovereignSecurityPolicy()
     const actorApps = getLocalRegisteredApps()
     const actorLimits = resolveUserLimits(actorAcc, actorPolicy)
-    const actorFfAllowed = isUserAllowedForApp(actorAcc, 'Free Fire MAX', actorPolicy, actorApps)
+    const actorPrimaryAllowed = isUserAllowedForApp(actorAcc, PRIMARY_APP_NAME, actorPolicy, actorApps)
     const actorWildcard = Boolean(actorAcc?.permissions?.allow_custom_apps)
     if (isOwnerUser) {
       const req = defaultPermissions || {}
-      const explicitHasFf = Array.isArray(req.allowed_apps) && req.allowed_apps.some(isCanonicalFreeFireApp)
-      const reqFf =
-        typeof req.allow_ff_max === 'boolean'
-          ? req.allow_ff_max && actorFfAllowed
+      const explicitHasPrimary = Array.isArray(req.allowed_apps) && req.allowed_apps.some(isCanonicalPrimaryApp)
+      const reqPrimary =
+        typeof req.allow_primary_app === 'boolean'
+          ? req.allow_primary_app && actorPrimaryAllowed
           : req.app_access_explicit
-          ? explicitHasFf && actorFfAllowed
-          : actorFfAllowed
+          ? explicitHasPrimary && actorPrimaryAllowed
+          : actorPrimaryAllowed
       const reqApps = Array.isArray(req.allowed_apps)
         ? req.allowed_apps.filter((appName) => {
-            if (!appName || isCanonicalFreeFireApp(appName)) return false
+            if (!appName || isCanonicalPrimaryApp(appName)) return false
             return isUserAllowedForApp(actorAcc, appName, actorPolicy, actorApps)
           })
         : []
@@ -4924,9 +4928,9 @@ export async function createReferralCode(
         telegram_bot: false,
         account_settings: true,
         app_access_explicit: true,
-        allow_ff_max: reqFf,
+        allow_primary_app: reqPrimary,
         allow_custom_apps: Boolean(req.allow_custom_apps) && actorWildcard,
-        allowed_apps: [...(reqFf ? ['Free Fire MAX'] : []), ...reqApps],
+        allowed_apps: [...(reqPrimary ? [PRIMARY_APP_NAME] : []), ...reqApps],
         allow_trial_keys: actorLimits.allowTrialKeys ? (req.allow_trial_keys ?? null) : false,
         allow_multi_device: actorLimits.maxDevices <= 1 ? false : (req.allow_multi_device ?? null),
         max_devices_override:
@@ -4950,8 +4954,8 @@ export async function createReferralCode(
         telegram_bot: false,
         account_settings: true,
         allow_custom_apps: false,
-        allow_ff_max: actorFfAllowed,
-        allowed_apps: actorFfAllowed ? ['Free Fire MAX'] : [],
+        allow_primary_app: actorPrimaryAllowed,
+        allowed_apps: actorPrimaryAllowed ? [PRIMARY_APP_NAME] : [],
         app_access_explicit: true
       }
     }
@@ -5202,10 +5206,10 @@ export const SOVEREIGN_CONNECT_CONFIG = {
     'Content-Type': 'application/json'
   },
   sample_request: {
-    p_license_key: 'RYMON-FF-XXXX-XXXX',
+    p_license_key: 'RYMON-EK-XXXX-XXXX',
     p_hwid: 'ANDROID-DEVICE-ID-9481',
-    p_game: 'Free Fire MAX',
-    p_secret: 'ff_max_sec_7a8b9c1d2e3f405162738495a6b7c8d9e0f1',
+    p_game: PRIMARY_APP_NAME,
+    p_secret: 'YOUR_APP_SECRET',
     p_version: '1.0.0'
   }
 }
@@ -5235,9 +5239,6 @@ export interface RegisteredApp {
 export function computeAppSecret(appName: string): string {
   const clean = String(appName || '').trim()
   if (!clean) return ''
-  if (clean.toLowerCase() === 'free fire max') {
-    return 'ff_max_sec_7a8b9c1d2e3f405162738495a6b7c8d9e0f1'
-  }
   let hash1 = 0x811c9dc5
   let hash2 = 0x55555555
   for (let i = 0; i < clean.length; i++) {
@@ -5263,16 +5264,19 @@ export function getAppSecret(appName: string, apps?: RegisteredApp[]): string {
 
 const DEFAULT_REGISTERED_APPS: RegisteredApp[] = [
   {
-    id: 'ff_max',
-    name: 'Free Fire MAX',
-    package_name: 'com.dts.freefiremax',
-    platform: 'Android Mobile',
-    icon: '🔥',
+    id: PRIMARY_APP_ID,
+    name: PRIMARY_APP_NAME,
+    package_name: '',
+    platform: 'Custom Platform',
+    icon: '🎮',
     status: 'ACTIVE',
-    secret: 'ff_max_sec_7a8b9c1d2e3f405162738495a6b7c8d9e0f1',
+    secret: '',
     version: '1.0.0',
-    description: 'KeyAuth Strict Protected Application',
-    created_at: '2026-10-11T00:00:00Z'
+    min_version: '1.0.0',
+    version_mode: 'strict',
+    force_update: true,
+    description: 'Custom KeyAuth Application',
+    created_at: '2026-12-20T11:06:56.008Z'
   }
 ]
 
@@ -5285,8 +5289,8 @@ function getRegisteredAppsCacheKey(ownerVerified: boolean = isCurrentSessionRoot
 }
 
 function sanitizeAppsAsPublic(apps: RegisteredApp[]): RegisteredApp[] {
-  const hasFf = apps.some(isCanonicalFreeFireAppRow)
-  const combined = hasFf ? apps : [...DEFAULT_REGISTERED_APPS, ...apps]
+  const hasPrimary = apps.some(isCanonicalPrimaryAppRow)
+  const combined = hasPrimary ? apps : [...DEFAULT_REGISTERED_APPS, ...apps]
   return combined.map((a) => ({ ...a, secret: '' }))
 }
 
@@ -5310,9 +5314,9 @@ export function getLocalRegisteredApps(): RegisteredApp[] {
       if (raw) {
         const parsed = JSON.parse(raw)
         if (Array.isArray(parsed) && parsed.length > 0) {
-          // Ensure default Free Fire MAX is always present
-          const hasFf = parsed.some(isCanonicalFreeFireAppRow)
-          return hasFf ? parsed : [...DEFAULT_REGISTERED_APPS, ...parsed]
+          // Ensure default primary app (external kernal) is always present
+          const hasPrimary = parsed.some(isCanonicalPrimaryAppRow)
+          return hasPrimary ? parsed : [...DEFAULT_REGISTERED_APPS, ...parsed]
         }
       }
     } catch {}
@@ -5477,8 +5481,8 @@ async function fetchRegisteredAppsForCurrentMode(
       throw new Error('Incomplete application registry snapshot received. Please refresh and retry.')
     }
   }
-  const hasFf = remoteApps.some(isCanonicalFreeFireAppRow)
-  return hasFf ? remoteApps : [...DEFAULT_REGISTERED_APPS, ...remoteApps]
+  const hasPrimary = remoteApps.some(isCanonicalPrimaryAppRow)
+  return hasPrimary ? remoteApps : [...DEFAULT_REGISTERED_APPS, ...remoteApps]
 }
 
 async function withConfigRegistryLock<T>(
@@ -5551,12 +5555,12 @@ export async function fetchRegisteredApps(force: boolean = false): Promise<Regis
           }
 
           if (fullApps && fullApps.length > 0) {
-            const hasFf = fullApps.some(isCanonicalFreeFireAppRow)
+            const hasPrimary = fullApps.some(isCanonicalPrimaryAppRow)
             const hasCredentials = fullApps.some(
               (a) => typeof a?.secret === 'string' && a.secret.trim().length > 0
             )
             if (hasCredentials && ownerVerified) {
-              const normalized = hasFf ? fullApps : [...DEFAULT_REGISTERED_APPS, ...fullApps]
+              const normalized = hasPrimary ? fullApps : [...DEFAULT_REGISTERED_APPS, ...fullApps]
               if (canCommit()) {
                 try {
                   localStorage.setItem(REGISTERED_APPS_LOCAL_STORAGE, JSON.stringify(normalized))
@@ -5686,8 +5690,8 @@ export async function addRegisteredAppWithResult(newApp: {
     const cleanName = newApp.name.trim()
     const isSameSession = getCurrentSessionIdentity().scopeId === session.scopeId
     const existing = current.find((a) =>
-      isCanonicalFreeFireApp(cleanName)
-        ? isCanonicalFreeFireAppRow(a)
+      isCanonicalPrimaryApp(cleanName)
+        ? isCanonicalPrimaryAppRow(a)
         : (a?.name || '').toLowerCase() === cleanName.toLowerCase()
     )
     if (existing) {
@@ -5724,9 +5728,7 @@ export async function addRegisteredAppWithResult(newApp: {
       platform: newApp.platform || 'Android Mobile',
       icon: newApp.icon || '🎮',
       status: 'ACTIVE',
-      secret: cleanName.toLowerCase() === 'free fire max'
-        ? 'ff_max_sec_7a8b9c1d2e3f405162738495a6b7c8d9e0f1'
-        : generateRandomAppSecret(),
+      secret: generateRandomAppSecret(),
       version: cleanVersion,
       min_version: cleanMinVersion,
       version_mode: versionMode,
@@ -5753,11 +5755,11 @@ export async function deleteRegisteredAppWithResult(
   expectedScopeOverride?: string
 ): Promise<{ apps: RegisteredApp[]; commitVersion: number }> {
   return withRegisteredAppsMutationLock(expectedScopeOverride, async (current, session) => {
-    if (isCanonicalFreeFireApp(appIdOrName)) {
+    if (isCanonicalPrimaryApp(appIdOrName)) {
       return { apps: current, commitVersion: getRegisteredAppsCommitVersion() }
     }
     const targetApp = findRegisteredAppEntry(current, appIdOrName)
-    if (!targetApp || isCanonicalFreeFireAppRow(targetApp)) {
+    if (!targetApp || isCanonicalPrimaryAppRow(targetApp)) {
       return { apps: current, commitVersion: getRegisteredAppsCommitVersion() }
     }
     const filtered = current.filter((a) => a !== targetApp)
@@ -5811,19 +5813,19 @@ async function updateRegisteredAppInLock(
 
     if (checkVersionConflict) {
       const latestPolicyRes = await fetchLatestSecurityPolicyForWrite()
-      const isTargetFf = isCanonicalFreeFireAppRow(targetApp)
+      const isTargetPrimary = isCanonicalPrimaryAppRow(targetApp)
       const hasExplicitTargetPolicy =
         Boolean(targetApp.version_mode) || typeof targetApp.force_update === 'boolean'
-      if (!latestPolicyRes.ok && isTargetFf && !hasExplicitTargetPolicy) {
+      if (!latestPolicyRes.ok && isTargetPrimary && !hasExplicitTargetPolicy) {
         throw new Error(
           latestPolicyRes.error ||
-            'Unable to verify latest server Security Policy before updating Free Fire MAX version settings.'
+            `Unable to verify latest server Security Policy before updating ${PRIMARY_APP_NAME} version settings.`
         )
       }
       policyForConflict = latestPolicyRes.ok ? latestPolicyRes.policy : getSovereignSecurityPolicy()
       const effTarget = resolveEffectiveAppVersionPolicy(targetApp, policyForConflict)
       const liveMode: KeyAuthVersionMode | 'inherit' =
-        isTargetFf && !hasExplicitTargetPolicy ? 'inherit' : effTarget.versionMode
+        isTargetPrimary && !hasExplicitTargetPolicy ? 'inherit' : effTarget.versionMode
       versionMismatch =
         liveMode !== expectedVersionSnapshot.version_mode ||
         effTarget.version !== expectedVersionSnapshot.version ||
@@ -5922,8 +5924,8 @@ async function updateRegisteredAppInLock(
   let committedPolicy: SovereignSecurityPolicy | undefined
   let failedGlobalBaseline: PolicyVersionBaseline | undefined
   if (!skipPolicySync && touchedVersion) {
-    const isFf = isCanonicalFreeFireAppRow(matchedUpdated)
-    if (isFf) {
+    const isPrimary = isCanonicalPrimaryAppRow(matchedUpdated)
+    if (isPrimary) {
       if (getCurrentSessionIdentity().scopeId !== session.scopeId) {
         policySyncError = 'Session changed before syncing Global Security Policy.'
       } else {
@@ -5984,7 +5986,7 @@ async function updateRegisteredAppInLock(
   return { apps: safeUpdated, commitVersion, policySyncError, committedPolicy, failedGlobalBaseline }
 }
 
-export async function retryFfMaxPolicyMirror(
+export async function retryPrimaryAppPolicyMirror(
   expectedVersionFields: {
     version: string
     min_version: string
@@ -6007,14 +6009,14 @@ export async function retryFfMaxPolicyMirror(
     const commitVersion = getRegisteredAppsCommitVersion()
     const safeCurrent = () =>
       getCurrentSessionIdentity().scopeId === session.scopeId ? current : sanitizeAppsAsPublic(current)
-    const ffMax = current.find(isCanonicalFreeFireAppRow) || findRegisteredAppEntry(current, 'Free Fire MAX')
-    if (!ffMax) {
+    const primaryApp = current.find(isCanonicalPrimaryAppRow) || findRegisteredAppEntry(current, PRIMARY_APP_NAME)
+    if (!primaryApp) {
       return {
         success: false,
         apps: safeCurrent(),
         commitVersion,
         staleAppChanged: true,
-        error: 'Free Fire MAX application entry was not found.'
+        error: `${PRIMARY_APP_NAME} application entry was not found.`
       }
     }
     const latestPolicyRes = await fetchLatestSecurityPolicyForWrite()
@@ -6026,12 +6028,12 @@ export async function retryFfMaxPolicyMirror(
         error: latestPolicyRes.error
       }
     }
-    const currentPolicy = resolveEffectiveAppVersionPolicy(ffMax, latestPolicyRes.policy)
+    const currentPolicy = resolveEffectiveAppVersionPolicy(primaryApp, latestPolicyRes.policy)
     const versionsMatch =
       currentPolicy.version === expectedVersionFields.version &&
       currentPolicy.minVersion === expectedVersionFields.min_version &&
       currentPolicy.versionMode === expectedVersionFields.version_mode &&
-      Boolean(ffMax.force_update ?? (currentPolicy.versionMode !== 'optional')) === Boolean(expectedVersionFields.force_update)
+      Boolean(primaryApp.force_update ?? (currentPolicy.versionMode !== 'optional')) === Boolean(expectedVersionFields.force_update)
     if (!versionsMatch) {
       return {
         success: false,
@@ -6039,7 +6041,7 @@ export async function retryFfMaxPolicyMirror(
         commitVersion,
         committedPolicy: latestPolicyRes.policy,
         staleAppChanged: true,
-        error: 'Free Fire MAX version settings changed in another session. Refreshed app state; inspect before saving.'
+        error: `${PRIMARY_APP_NAME} version settings changed in another session. Refreshed app state; inspect before saving.`
       }
     }
 

@@ -123,7 +123,7 @@ export default function RymonAiAssistant({
       { label: 'Playing Now', prompt: 'How many keys are playing right now?' },
       { label: 'System Status', prompt: 'Give me a live status summary of all keys' },
       { label: 'Unused Stock', prompt: 'Show unused keys count' },
-      { label: 'Mint 1 Day Key', prompt: 'Mint 1 FF MAX 1 day key' },
+      { label: 'Mint 1 Day Key', prompt: 'Mint 1 external kernal 1 day key' },
       { label: 'Purge Expired', prompt: 'Purge expired keys' },
     ]
     if (context.actorRole === 'owner' || context.actorRole === 'admin') {
