@@ -95,6 +95,7 @@ export interface RymonAccount {
   referral_code?: string
   status: 'ACTIVE' | 'BANNED'
   expires_at?: string
+  last_login_at?: string | null
   permissions?: RymonPermissionsMathShape & {
     dashboard?: boolean
     generate_key?: boolean

@@ -2669,16 +2669,33 @@ export default function RymonConnect() {
   }
 
   const formatLastSeen = (lastHeartbeat?: string | null, status?: string) => {
-    if (status === 'WAITING' || !lastHeartbeat) return '⚪ Never Used'
-    const diff = Date.now() - new Date(lastHeartbeat).getTime()
-    if (diff < 60000) return '🟢 Active Just Now'
+    if (status === 'WAITING' || !lastHeartbeat) return 'Never used'
+    const ts = new Date(lastHeartbeat).getTime()
+    if (!Number.isFinite(ts)) return 'Never used'
+    const diff = Date.now() - ts
+    if (diff < 60000) return 'Active now'
     const mins = Math.floor(diff / 60000)
-    if (mins < 60) return `⏱️ ${mins}m ago`
+    if (mins < 60) return `${mins}m ago`
     const hours = Math.floor(mins / 60)
-    if (hours < 24) return `⏱️ ${hours}h ago`
+    if (hours < 24) return `${hours}h ago`
     const days = Math.floor(hours / 24)
-    if (days < 30) return `📅 ${days}d ago`
-    return new Date(lastHeartbeat).toLocaleDateString()
+    if (days < 30) return `${days}d ago`
+    return new Date(ts).toLocaleDateString()
+  }
+
+  const formatLastLogin = (lastLoginAt?: string | null) => {
+    if (!lastLoginAt) return '—'
+    const ts = new Date(lastLoginAt).getTime()
+    if (!Number.isFinite(ts)) return '—'
+    const diff = Date.now() - ts
+    if (diff < 60000) return 'Just now'
+    const mins = Math.floor(diff / 60000)
+    if (mins < 60) return `${mins}m ago`
+    const hours = Math.floor(mins / 60)
+    if (hours < 24) return `${hours}h ago`
+    const days = Math.floor(hours / 24)
+    if (days < 30) return `${days}d ago`
+    return new Date(ts).toLocaleDateString()
   }
 
   const getResellerSubscriptionStatus = (user: RymonAccount | null) => {
@@ -8167,11 +8184,23 @@ export default function RymonConnect() {
                             </div>
 
                             {/* Telemetry & Devices */}
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', color: '#94a3b8', marginBottom: '10px' }}>
-                              <span className="sg-mono-num">{k.devices_used}/{k.devices_max} Device • {k.device_hwid ? `🔒 ${k.device_hwid.slice(0, 10)}…` : '🟢 Unbound'}</span>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', color: '#94a3b8', marginBottom: '4px' }}>
+                              <span className="sg-mono-num">{k.devices_used}/{k.devices_max} Device • {k.device_hwid ? `${k.device_hwid.slice(0, 10)}…` : 'Unbound'}</span>
                               <span className="sg-mono-num" style={{ fontWeight: 700, color: k.status === 'EXPIRED' ? '#ef4444' : '#e2e8f0' }}>
                                 {formatRemainingTime(k.expires_at, k.status, k.is_paused, k.plan_duration, k.paused_at)}
                               </span>
+                            </div>
+                            <div
+                              className="sg-mono-num"
+                              title={k.last_heartbeat ? new Date(k.last_heartbeat).toLocaleString() : 'Never used'}
+                              style={{ fontSize: '10.5px', color: isPlaying ? '#10b981' : '#8b9bb0', marginBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+                            >
+                              <span>Last on: {formatLastSeen(k.last_heartbeat, k.status)}</span>
+                              {k.last_heartbeat && k.status !== 'WAITING' && (
+                                <span style={{ color: '#64748b' }}>
+                                  {new Date(k.last_heartbeat).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                </span>
+                              )}
                             </div>
 
                             {/* Action Row */}
@@ -8395,8 +8424,12 @@ export default function RymonConnect() {
                                     </span>
                                   )}
                                 </div>
-                                <div style={{ fontSize: '10px', color: '#64748b', marginTop: '2px' }}>
-                                  {formatLastSeen(k.last_heartbeat, k.status)}
+                                <div
+                                  className="sg-mono-num"
+                                  title={k.last_heartbeat ? new Date(k.last_heartbeat).toLocaleString() : 'Never used'}
+                                  style={{ fontSize: '10px', color: isLicenseActivelyPlaying(k, onlineKeySet) ? '#10b981' : '#8b9bb0', marginTop: '2px' }}
+                                >
+                                  Last on: {formatLastSeen(k.last_heartbeat, k.status)}
                                 </div>
                               </td>
                               <td style={styles.td}>
@@ -8816,6 +8849,13 @@ export default function RymonConnect() {
                                     <div style={{ fontSize: '11.5px', color: '#64748b', wordBreak: 'break-all', marginTop: '2px' }}>
                                       {u.email}
                                     </div>
+                                    <div
+                                      className="sg-mono-num"
+                                      title={u.last_login_at ? new Date(u.last_login_at).toLocaleString() : 'No login recorded'}
+                                      style={{ fontSize: '10.5px', color: '#8b9bb0', marginTop: '2px' }}
+                                    >
+                                      Last login: {formatLastLogin(u.last_login_at)}
+                                    </div>
                                   </div>
                                 </div>
                                 <span style={{
@@ -8904,6 +8944,13 @@ export default function RymonConnect() {
                                             {u.username} {m.isSelfRow && <span style={{ fontSize: '10px', color: 'var(--accent-bright)' }}>(YOU)</span>}
                                           </div>
                                           <div style={{ fontSize: '12px', color: '#64748b' }}>{u.email}</div>
+                                          <div
+                                            className="sg-mono-num"
+                                            title={u.last_login_at ? new Date(u.last_login_at).toLocaleString() : 'No login recorded'}
+                                            style={{ fontSize: '10.5px', color: '#8b9bb0', marginTop: '2px' }}
+                                          >
+                                            Last login: {formatLastLogin(u.last_login_at)}
+                                          </div>
                                         </div>
                                       </div>
                                     </td>
