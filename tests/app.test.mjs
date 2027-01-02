@@ -335,7 +335,7 @@ describe('License Duration Extension & Wallet Credit Cut Engine', () => {
 // 5. Role-Based Navigation & Feature Accessibility
 describe('Role-Based UI & Navigation Security Scoping', () => {
   function getAllowedTabsForRole(role, isRoot = false) {
-    if (role === 'streamer') return ['remote']
+    if (role === 'streamer') return []
     if (role === 'reseller') return ['remote', 'overview', 'generate', 'keys', 'extend', 'advance']
     if (role === 'admin')
       return [
@@ -684,12 +684,9 @@ describe('Session Persistence, Logout Integrity & Refresh Anti-Auto-Login', () =
       }
       const savedUser = storage.get('rymon_session_user')
       if (savedUser) {
-        return { isAuthenticated: true, user: JSON.parse(savedUser) }
-      }
-      const urlParams = new URL(currentUrl).searchParams
-      const queryKey = urlParams.get('key') || urlParams.get('k')
-      if (queryKey) {
-        return { isAuthenticated: true, user: { role: 'streamer', key: queryKey } }
+        const parsed = JSON.parse(savedUser)
+        if (parsed?.role === 'streamer') return { isAuthenticated: false, user: null }
+        return { isAuthenticated: true, user: parsed }
       }
       return { isAuthenticated: false, user: null }
     }

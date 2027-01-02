@@ -18,7 +18,6 @@ import {
   type RymonLicense,
   type RymonActivity,
   loginWithCredentials,
-  verifyLicenseKey,
   fetchAllLicensesResult,
   fetchAllAccounts,
   fetchAllActivities,
@@ -32,7 +31,6 @@ import {
   toggleBanStatusBackend,
   extendLicenseBackend,
   selfServiceResetKeyHwidBackend,
-  SOVEREIGN_CONNECT_CONFIG,
   type RymonReferral,
   fetchReferralCodes,
   createReferralCode,
@@ -101,7 +99,6 @@ import {
   updateRegisteredAppWithResult,
   retryPrimaryAppPolicyMirror,
   deleteRegisteredAppWithResult,
-  preflightLegacyRpcVersionGate,
   getAppSecret,
   saveStoredAccounts,
   getStoredSessionToken,
@@ -169,16 +166,6 @@ type TabType =
   | 'delete'
   | 'extend'
   | 'advance'
-
-const DEFAULT_ANON_STREAMER: RymonAccount = {
-  id: 'usr-streamer',
-  username: 'License Holder',
-  email: 'portal@greenvest.shop',
-  role: 'streamer',
-  balance: 0,
-  uplink: 'debajoyti',
-  status: 'ACTIVE'
-}
 
 // ── Minimal Vector Icons (Zero-Dependency SVG) ──────────────────────
 interface IconProps {
@@ -624,8 +611,8 @@ export default function RymonConnect() {
     }
   }
 
-  // Auth Gateway State (Tri-Mode: Staff Login vs Streamer Remote vs Dedicated HWID Key Reset Portal)
-  const [authMode, setAuthMode] = useState<'staff' | 'key' | 'keyreset'>(() => {
+  // Auth Gateway State (Dual-Mode: Staff Login vs Dedicated HWID Key Reset Portal)
+  const [authMode, setAuthMode] = useState<'staff' | 'keyreset'>(() => {
     if (typeof window !== 'undefined') {
       const p = (window.location.pathname || '').toLowerCase()
       const s = (window.location.search || '').toLowerCase()
@@ -658,7 +645,6 @@ export default function RymonConnect() {
 
   // Rate Limiting & Brute-Force Lockout State (5-min lock duration)
   const [staffLockSeconds, setStaffLockSeconds] = useState(0)
-  const [keyLockSeconds, setKeyLockSeconds] = useState(0)
   const [lastAuthSubmitTime, setLastAuthSubmitTime] = useState(0)
 
   // Authenticated Session State
@@ -667,7 +653,6 @@ export default function RymonConnect() {
   const isOwner = currentUser?.role === 'owner'
   const isAdmin = currentUser?.role === 'admin'
   const isReseller = currentUser?.role === 'reseller'
-  const isStreamer = currentUser?.role === 'streamer'
 
   const [currentKey, setCurrentKey] = useState('')
   const [isAuthenticated, setIsAuthenticated] = useState(false)
@@ -1192,22 +1177,12 @@ export default function RymonConnect() {
   }, [staffUsername])
 
   useEffect(() => {
-    const rec = getRymonThrottle('rymon_keyauth_lock')
-    if (rec.lockedUntil && rec.lockedUntil > Date.now()) {
-      setKeyLockSeconds(Math.ceil((rec.lockedUntil - Date.now()) / 1000))
-    } else {
-      setKeyLockSeconds(0)
-    }
-  }, [authMode])
-
-  useEffect(() => {
-    if (staffLockSeconds <= 0 && keyLockSeconds <= 0) return
+    if (staffLockSeconds <= 0) return
     const timer = setInterval(() => {
       setStaffLockSeconds((prev) => (prev > 1 ? prev - 1 : 0))
-      setKeyLockSeconds((prev) => (prev > 1 ? prev - 1 : 0))
     }, 1000)
     return () => clearInterval(timer)
-  }, [staffLockSeconds, keyLockSeconds])
+  }, [staffLockSeconds])
 
 
   // 1. Initial Session & Database Verification on Mount
@@ -1231,21 +1206,23 @@ export default function RymonConnect() {
       return
     }
 
-    // Check if key or auto-reset is provided via query parameter (?key=..., ?k=..., or ?reset=...)
-    let queryKey = ''
+    // Check if reset key or invite code is provided via query parameter (?reset=... or ?ref=...)
     let queryResetKey = ''
     try {
       const urlParams = new URLSearchParams(window.location.search)
       queryResetKey = (urlParams.get('reset') || urlParams.get('reset_key') || (urlParams.get('action') === 'reset' ? urlParams.get('key') : '') || '').trim()
-      if (!queryResetKey) {
-        queryKey = (urlParams.get('key') || urlParams.get('k') || '').trim()
-      }
       const queryInvite = (urlParams.get('ref') || urlParams.get('invite') || urlParams.get('code') || '').trim()
       if (queryInvite) {
         setRegInviteCode(queryInvite)
         setIsRegisterMode(true)
         setAuthMode('staff')
       }
+    } catch {}
+
+    // Always wipe any retired Streamer Key Login storage entries
+    try {
+      localStorage.removeItem('rymon_remote_key')
+      localStorage.removeItem('rymon_remote_expiry')
     } catch {}
 
     if (queryResetKey) {
@@ -1263,7 +1240,7 @@ export default function RymonConnect() {
       })
       .catch(() => {})
 
-    // Restore saved session
+    // Restore saved staff session
     const isResetRoute = Boolean(queryResetKey) || (typeof window !== 'undefined' && (
       window.location.pathname.toLowerCase().includes('keyreset') ||
       window.location.pathname.toLowerCase().includes('key-reset') ||
@@ -1271,29 +1248,16 @@ export default function RymonConnect() {
     ))
 
     const savedUserJson = isResetRoute ? null : localStorage.getItem('rymon_session_user')
-    const savedKey = queryKey || localStorage.getItem('rymon_remote_key')
-    const savedExp = localStorage.getItem('rymon_remote_expiry')
-
-    if (queryKey) {
-      if (isResetRoute) {
-        setKeyInput(queryKey)
-      } else {
-        try {
-          localStorage.setItem('rymon_remote_key', queryKey)
-        } catch {}
-        setCurrentKey(queryKey)
-        setIsAuthenticated(true)
-        setActiveTab('license')
-        if (!savedUserJson) {
-          setCurrentUser(DEFAULT_ANON_STREAMER)
-        }
-      }
-    }
 
     if (savedUserJson) {
       try {
         let u = JSON.parse(savedUserJson) as RymonAccount
-        if (supabase && u.role !== 'streamer' && (!u.session_token || !String(u.session_token).trim())) {
+        if (u.role === 'streamer') {
+          localStorage.removeItem('rymon_session_user')
+          setAuthError('Streamer key web login has been retired. Use Reset HWID if you need to reset a device.')
+          return
+        }
+        if (supabase && (!u.session_token || !String(u.session_token).trim())) {
           localStorage.removeItem('rymon_session_user')
           setAuthError('🔒 Security update: please sign in again to activate a verified session.')
           return
@@ -1302,7 +1266,6 @@ export default function RymonConnect() {
         setCurrentUser(u)
         setWalletBalance(u.balance || 0)
         setIsAuthenticated(true)
-        if (savedKey && savedKey !== 'RYMON-MASTER-KEY') setCurrentKey(savedKey)
 
         // Live Cloud Sync: ensure role, permissions, and wallet balance are up to date from Supabase
         if (supabase && u.username) {
@@ -1352,15 +1315,6 @@ export default function RymonConnect() {
           })()
         }
       } catch {}
-    } else if (savedKey && savedKey !== 'RYMON-MASTER-KEY') {
-      setCurrentKey(savedKey)
-      setIsAuthenticated(true)
-      const exp = savedExp ? new Date(savedExp) : new Date(Date.now() + 30 * 86400000)
-      setExpiryDate(exp)
-      if (!queryKey) {
-        setCurrentUser(DEFAULT_ANON_STREAMER)
-      }
-      setActiveTab('license')
     }
   }, [])
 
@@ -1373,7 +1327,6 @@ export default function RymonConnect() {
     const sessionTokenAtStart = getStoredSessionToken()
     const isCurrentSessionValid = () =>
       isMounted && !isLoggingOutRef.current && getStoredSessionToken() === sessionTokenAtStart
-    const isStreamerRole = currentUser?.role === 'streamer'
     const isStaffManager = currentUser?.role === 'owner' || currentUser?.role === 'admin'
     let lastStaffSyncAt = Date.now()
     let sessionRevoked = false
@@ -1424,7 +1377,7 @@ export default function RymonConnect() {
         syncSecurityPolicyFromSupabase(),
         fetchAllLicensesResult(currentUser),
         fetchAllAccounts(currentUser),
-        isStreamerRole ? Promise.resolve([]) : fetchAllActivities(currentUser),
+        fetchAllActivities(currentUser),
         fetchReferralCodes(currentUser),
         fetchRegisteredApps()
       ])
@@ -1448,33 +1401,7 @@ export default function RymonConnect() {
         const acts: RymonActivity[] = actsRes.status === 'fulfilled' ? actsRes.value : []
         const refs: RymonReferral[] = refsRes.status === 'fulfilled' ? refsRes.value : []
 
-        if (isStreamerRole && currentKey) {
-          const verified = await verifyLicenseKey(currentKey)
-          if (isCurrentSessionValid() && verified.valid && verified.key && bootLicenseSeq === licenseSnapshotSeqRef.current) {
-            const hydratedLic: RymonLicense = {
-              id: verified.key,
-              license_key: verified.key,
-              game: verified.game || PRIMARY_APP_NAME,
-              plan_duration: verified.plan || '30 Days',
-              creator_username: 'debajoyti',
-              devices_used: verified.devicesUsed ?? 0,
-              devices_max: verified.devicesMax ?? 1,
-              device_hwid: verified.deviceHwid || '',
-              status: (verified.status as RymonLicense['status']) || 'ACTIVE',
-              is_paused: Boolean(verified.isPaused),
-              paused_at: verified.pausedAt || null,
-              expires_at: verified.expiresAt || null,
-              last_heartbeat: verified.lastHeartbeat,
-              created_at: verified.createdAt
-            }
-            setKeysList([hydratedLic])
-            if (verified.expiresAt) {
-              setExpiryDate(new Date(verified.expiresAt))
-            } else if (verified.status === 'WAITING') {
-              setExpiryDate(null)
-            }
-          }
-        } else if (bootLicenseSeq === licenseSnapshotSeqRef.current && (lcsOutcome.remoteOk || keysListRef.current.length === 0)) {
+        if (bootLicenseSeq === licenseSnapshotSeqRef.current && (lcsOutcome.remoteOk || keysListRef.current.length === 0)) {
           setKeysList(lcs)
         }
         setUsersList(usrs)
@@ -1628,18 +1555,16 @@ export default function RymonConnect() {
       }
     }
 
-    // Periodic 3-minute visibility-gated sweep for staff roles (skip for streamers)
-    const statusPollTimer = isStreamerRole
-      ? null
-      : setInterval(() => {
-          if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
-          void syncStaffCollections()
-        }, 180000)
+    // Periodic 3-minute visibility-gated sweep for staff roles
+    const statusPollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      void syncStaffCollections()
+    }, 180000)
 
     // Debounced resume refresh when returning to a stale tab (> 60s since last sync)
     let visibilitySyncTimer: ReturnType<typeof setTimeout> | null = null
     const handleVisibilitySync = () => {
-      if (isStreamerRole || !isMounted) return
+      if (!isMounted) return
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
         if (visibilitySyncTimer) {
           clearTimeout(visibilitySyncTimer)
@@ -1656,7 +1581,7 @@ export default function RymonConnect() {
         }
       }, 400)
     }
-    if (!isStreamerRole && typeof document !== 'undefined') {
+    if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilitySync)
     }
 
@@ -1883,67 +1808,6 @@ export default function RymonConnect() {
             failed.remaining === 1 ? '⚠️ 1 attempt' : `${failed.remaining} attempts`
           } remaining before 5-minute security lockout).`
         )
-      }
-    }
-  }
-
-  const handleKeyAuth = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setAuthError('')
-
-    const throttleKey = 'rymon_keyauth_lock'
-    if (!beginAuthAttempt(throttleKey, setKeyLockSeconds, 'Key authentication locked. Too many invalid attempts.')) {
-      return
-    }
-
-    setAuthLoading(true)
-    const res = await verifyLicenseKey(keyInput)
-    setAuthLoading(false)
-
-    if (res.valid && res.key) {
-      const cleanKey = res.key
-      setCurrentKey(cleanKey)
-      const exp = res.expiresAt ? new Date(res.expiresAt) : new Date(Date.now() + 30 * 86400000)
-      setExpiryDate(exp)
-      setKeysList([
-        {
-          id: cleanKey,
-          license_key: cleanKey,
-          game: res.game || PRIMARY_APP_NAME,
-          plan_duration: res.plan || '30 Days',
-          creator_username: 'debajoyti',
-          devices_used: res.devicesUsed ?? 0,
-          devices_max: res.devicesMax ?? 1,
-          device_hwid: res.deviceHwid || '',
-          status: (res.status as RymonLicense['status']) || 'ACTIVE',
-          is_paused: Boolean(res.isPaused),
-          paused_at: res.pausedAt || null,
-          expires_at: res.expiresAt || null,
-          last_heartbeat: res.lastHeartbeat,
-          created_at: res.createdAt
-        }
-      ])
-
-      const streamerUser: RymonAccount = {
-        id: 'usr-streamer',
-        username: 'License Holder',
-        email: 'portal@greenvest.shop',
-        role: 'streamer',
-        balance: 0,
-        uplink: 'debajoyti',
-        status: 'ACTIVE'
-      }
-      completeAuthSession(throttleKey, setKeyLockSeconds, streamerUser, 'license')
-      localStorage.setItem('rymon_remote_key', cleanKey)
-      localStorage.setItem('rymon_remote_expiry', exp.toISOString())
-      showToast(`Connected license ${cleanKey}!`)
-    } else {
-      const failed = recordRymonFailedAttempt(throttleKey, 5, 5 * 60 * 1000)
-      if (failed.locked) {
-        setKeyLockSeconds(failed.waitSecs)
-        setAuthError(`🔒 Key authentication locked for 5 minutes due to 5 invalid attempts. Please wait ${formatLockCountdown(failed.waitSecs)}.`)
-      } else {
-        setAuthError(`❌ ${res.error || 'Invalid license key.'} (${failed.remaining} attempt${failed.remaining === 1 ? '' : 's'} remaining before 5-minute security lockout).`)
       }
     }
   }
@@ -3881,7 +3745,6 @@ export default function RymonConnect() {
       ? (connectCustomAppName.trim() || 'Tool X')
       : (selectedRec?.name || connectSelectedApp || PRIMARY_APP_NAME)
     const targetSecret = getAppSecret(targetApp, registeredApps)
-    const matchedRecord = findRegisteredAppEntry(registeredApps, targetApp)
     const clientVer = testConnectVersion.trim()
 
     try {
@@ -3940,88 +3803,9 @@ export default function RymonConnect() {
         showToast(`❌ [${targetApp}] ${String(verdictJson.reason || verdictJson.message || 'Verification rejected')}`)
       }
     } catch (gatewayErr: unknown) {
-      if (isVersionOnly) {
-        const errMsg = gatewayErr instanceof Error ? gatewayErr.message : 'Edge gateway unreachable'
-        setTestConnectResult(JSON.stringify({ error: errMsg }, null, 2))
-        showToast(`❌ [${targetApp}] Edge gateway check failed`)
-        return
-      }
-      // 2. Direct RYMON RPC Fallback (full license check only)
-      try {
-        const rpcHeaders = {
-          'apikey': SOVEREIGN_CONNECT_CONFIG.anon_key,
-          'Authorization': `Bearer ${SOVEREIGN_CONNECT_CONFIG.anon_key}`,
-          'Content-Type': 'application/json'
-        }
-        const baseRpcBody = {
-          p_license_key: testConnectKey.trim(),
-          p_hwid: testConnectHwid.trim(),
-          p_game: targetApp,
-          p_secret: targetSecret
-        }
-        let resRpc = await fetch(SOVEREIGN_CONNECT_CONFIG.endpoint_url, {
-          method: 'POST',
-          headers: rpcHeaders,
-          body: JSON.stringify({
-            ...baseRpcBody,
-            p_version: clientVer || ''
-          })
-        })
-        const parseRpcJson = async (resp: Response): Promise<Record<string, unknown> | null> => {
-          const raw = await resp.text()
-          if (!raw) return null
-          try {
-            const parsed = JSON.parse(raw)
-            return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
-          } catch {
-            return { raw_response: raw, status_code: resp.status }
-          }
-        }
-        let jsonRpc = await parseRpcJson(resRpc)
-        if (
-          resRpc.status === 404 ||
-          jsonRpc?.code === 'PGRST202' ||
-          String(jsonRpc?.message || '').includes('Could not find the function')
-        ) {
-          const gate = await preflightLegacyRpcVersionGate(
-            targetApp,
-            clientVer,
-            matchedRecord,
-            committedSecurityPolicyRef.current,
-            true
-          )
-          if (!gate.ok) {
-            const rejectedPayload = {
-              valid: false,
-              status: false,
-              update_required: gate.updateRequired,
-              force_update: gate.forceUpdate,
-              current_version: gate.currentVersion,
-              min_version: gate.minVersion,
-              download_url: gate.downloadUrl,
-              error: gate.error
-            }
-            setTestConnectResult(JSON.stringify(rejectedPayload, null, 2))
-            showToast(`❌ [${targetApp}] ${gate.error}`)
-            return
-          }
-          resRpc = await fetch(SOVEREIGN_CONNECT_CONFIG.endpoint_url, {
-            method: 'POST',
-            headers: rpcHeaders,
-            body: JSON.stringify(baseRpcBody)
-          })
-          jsonRpc = await parseRpcJson(resRpc)
-        }
-        setTestConnectResult(JSON.stringify(jsonRpc ?? { status: resRpc.status }, null, 2))
-        if (jsonRpc?.valid) {
-          showToast(`✅ [${targetApp}] Verified via direct RPC fallback`)
-        } else {
-          showToast(`❌ [${targetApp}] ${String(jsonRpc?.error || jsonRpc?.message || `Direct RPC rejected (HTTP ${resRpc.status})`)}`)
-        }
-      } catch (fallbackErr: unknown) {
-        const errMsg = fallbackErr instanceof Error ? fallbackErr.message : 'Network connection error'
-        setTestConnectResult(JSON.stringify({ error: errMsg }, null, 2))
-      }
+      const errMsg = gatewayErr instanceof Error ? gatewayErr.message : 'Edge gateway unreachable'
+      setTestConnectResult(JSON.stringify({ error: errMsg }, null, 2))
+      showToast(`❌ [${targetApp}] Edge gateway check failed`)
     } finally {
       setTestConnectLoading(false)
     }
@@ -4473,7 +4257,7 @@ export default function RymonConnect() {
   showToastRef.current = showToast
 
   useEffect(() => {
-    if (!isAuthenticated || isStreamer) {
+    if (!isAuthenticated) {
       setAiAssistantOpen(false)
       setAiAssistantLoaded(false)
       return
@@ -4487,12 +4271,12 @@ export default function RymonConnect() {
     }
     window.addEventListener('keydown', handleAiShortcut)
     return () => window.removeEventListener('keydown', handleAiShortcut)
-  }, [isAuthenticated, isStreamer])
+  }, [isAuthenticated])
 
   const handleExecuteAiProposal = async (
     proposal: AiActionProposal
   ): Promise<{ success: boolean; message: string }> => {
-    if (!currentUser || isStreamer) {
+    if (!currentUser) {
       return { success: false, message: 'Unauthorized session.' }
     }
     if (proposal.deniedReason) {
@@ -5152,10 +4936,7 @@ export default function RymonConnect() {
 
   // Sovereign RBAC tab isolation guard
   useEffect(() => {
-    const streamerAllowed = ['license']
-    if (isStreamer && !streamerAllowed.includes(activeTab)) {
-      setActiveTab('license')
-    } else if (
+    if (
       isReseller &&
       !['license', 'overview', 'generate', 'keys', 'extend', 'advance'].includes(activeTab)
     ) {
@@ -5163,6 +4944,7 @@ export default function RymonConnect() {
     } else if (
       isAdmin &&
       ![
+        'license',
         'overview',
         'generate',
         'keys',
@@ -5178,7 +4960,7 @@ export default function RymonConnect() {
     } else if (!isRootOwner && (activeTab === 'connect-api' || activeTab === 'apps')) {
       setActiveTab('overview')
     }
-  }, [isStreamer, isReseller, isAdmin, isOwner, isRootOwner, activeTab])
+  }, [isReseller, isAdmin, isOwner, isRootOwner, activeTab])
 
   // Keyboard Escape dismisses whichever modal or mobile drawer is topmost
   useEffect(() => {
@@ -5284,7 +5066,7 @@ export default function RymonConnect() {
 
         <div className="sg-header-right" style={styles.headerRight}>
           {/* Reseller Subscription Validity Timer */}
-          {isAuthenticated && currentUser?.role !== 'streamer' && (() => {
+          {isAuthenticated && (() => {
             const sub = getResellerSubscriptionStatus(currentUser)
             if (!sub) return null
             return (
@@ -5314,7 +5096,7 @@ export default function RymonConnect() {
           })()}
 
           {/* Wallet Balance Pill */}
-          {isAuthenticated && currentUser?.role !== 'streamer' && (
+          {isAuthenticated && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <div
                 className="sg-balance-pill"
@@ -5383,8 +5165,7 @@ export default function RymonConnect() {
             </span>
           </div>
 
-          {!isStreamer && (
-            <button
+          <button
               type="button"
               className="sg-ai-trigger"
               onClick={() => {
@@ -5397,7 +5178,6 @@ export default function RymonConnect() {
               <span className="sg-ai-trigger-spark" aria-hidden="true">⚡</span>
               <span className="sg-ai-trigger-label">AI</span>
             </button>
-          )}
 
           <ThemePopupSwitcher onOpenChange={setThemeDialogOpen} />
 
@@ -5409,7 +5189,7 @@ export default function RymonConnect() {
               </div>
               <div className="sg-user-name-block" style={styles.userNameBlock}>
                 <span style={styles.userNameText}>
-                  {currentUser?.username || 'Streamer'}
+                  {currentUser?.username || 'User'}
                 </span>
                 <span style={styles.userRoleTag}>
                   {currentUser?.role === 'owner'
@@ -5497,7 +5277,7 @@ export default function RymonConnect() {
               </div>
             </div>
 
-            {/* Tri-Gateway Tabs: Staff Portal vs Streamer Key vs Dedicated Key Reset */}
+            {/* Dual-Gateway Tabs: Staff Portal vs Dedicated Key Reset */}
             <div className="sg-auth-tab-selector" style={styles.authTabSelector}>
               <button
                 onClick={() => {
@@ -5512,20 +5292,6 @@ export default function RymonConnect() {
                 }}
               >
                 Staff Portal
-              </button>
-              <button
-                onClick={() => {
-                  setAuthMode('key')
-                  setAuthError('')
-                  if (typeof window !== 'undefined') window.history.pushState({}, '', '/')
-                }}
-                className="sg-auth-tab-btn"
-                style={{
-                  ...styles.authTabBtn,
-                  ...(authMode === 'key' ? styles.authTabBtnActive : {})
-                }}
-              >
-                Streamer Key
               </button>
               <button
                 onClick={() => {
@@ -5830,113 +5596,6 @@ export default function RymonConnect() {
                 </div>
               )}
             </div>
-          ) : authMode === 'key' ? (
-            <div>
-              <h2 style={styles.authHead}>Streamer Key</h2>
-
-              <form onSubmit={handleKeyAuth} style={styles.authForm}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 600, color: '#94a3b8' }}>
-                  <span>LICENSE KEY</span>
-                </div>
-                <input
-                  type="text"
-                  value={keyInput}
-                  onChange={(e) => setKeyInput(e.target.value)}
-                  placeholder="Enter your Rymon license key (e.g. RYMON-FF-XXXX-XXXX)"
-                  style={styles.keyInput}
-                  required
-                />
-
-                <button
-                  type="submit"
-                  disabled={authLoading || keyLockSeconds > 0}
-                  className={keyLockSeconds > 0 ? undefined : 'sg-cta-glow'}
-                  style={{
-                    ...styles.submitBtn,
-                    ...(keyLockSeconds > 0
-                      ? {
-                          background: 'rgba(239, 68, 68, 0.2)',
-                          border: '1px solid #ef4444',
-                          color: '#f87171',
-                          cursor: 'not-allowed'
-                        }
-                      : {})
-                  }}
-                >
-                  {authLoading
-                    ? 'VERIFYING KEYAUTH...'
-                    : keyLockSeconds > 0
-                      ? `🔒 LOCKED (${formatLockCountdown(keyLockSeconds)})`
-                      : 'CONNECT GHOST REMOTE'}
-                </button>
-
-                {keyLockSeconds > 0 && (
-                  <div
-                    style={{
-                      padding: '10px 14px',
-                      borderRadius: '8px',
-                      background: 'rgba(239, 68, 68, 0.12)',
-                      border: '1px solid rgba(239, 68, 68, 0.4)',
-                      color: '#f87171',
-                      fontSize: '12.5px',
-                      fontWeight: 600,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between'
-                    }}
-                  >
-                    <span>🔒 5-Minute KeyAuth Lockout Active</span>
-                    <span style={{ fontFamily: 'var(--mono-font)', fontVariantNumeric: 'tabular-nums', fontWeight: 800, fontSize: '14px', color: '#ef4444' }}>
-                      {formatLockCountdown(keyLockSeconds)}
-                    </span>
-                  </div>
-                )}
-
-
-                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    disabled={selfResetBusy}
-                    onClick={() => handleCustomerSelfResetHwid(keyInput)}
-                    style={{
-                      width: '100%',
-                      padding: '10px 12px',
-                      borderRadius: '10px',
-                      backgroundColor: 'rgba(5, 223, 114, 0.12)',
-                      border: '1px solid rgba(5, 223, 114, 0.4)',
-                      color: '#05df72',
-                      fontWeight: 800,
-                      fontSize: '11px',
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap'
-                    }}
-                  >
-                    {selfResetBusy
-                      ? 'RESETTING HWID...'
-                      : (securityPolicy.client_hwid_limit_per_day ?? 1) > 0
-                      ? `🔄 RESET KEY HWID (${securityPolicy.client_hwid_limit_per_day ?? 1}/DAY)`
-                      : '🔒 RESET HWID (DISABLED)'}
-                  </button>
-                </div>
-
-                {selfResetMsg && (
-                  <div
-                    style={{
-                      padding: '10px 12px',
-                      borderRadius: '8px',
-                      background: 'rgba(5, 223, 114, 0.1)',
-                      border: '1px solid rgba(5, 223, 114, 0.35)',
-                      color: '#e2e8f0',
-                      fontSize: '12px'
-                    }}
-                  >
-                    {selfResetMsg}
-                  </div>
-                )}
-
-                {authError && <div style={styles.errorBox}>{authError}</div>}
-              </form>
-            </div>
           ) : (
             <div className="sg-keyreset-portal" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               <div style={{ textAlign: 'center' }}>
@@ -6072,7 +5731,7 @@ export default function RymonConnect() {
                 <button
                   type="button"
                   onClick={() => {
-                    setAuthMode('key')
+                    setAuthMode('staff')
                     if (typeof window !== 'undefined') window.history.pushState({}, '', '/')
                   }}
                   style={{
@@ -6088,7 +5747,7 @@ export default function RymonConnect() {
                     padding: '4px 8px'
                   }}
                 >
-                  <span>🔑</span> Go to License Portal
+                  <span>🔐</span> Back to Staff Login
                 </button>
               </div>
             </div>
@@ -6176,7 +5835,7 @@ export default function RymonConnect() {
                 </div>
                 <div>
                   <div style={styles.sidebarUserName}>
-                    {currentUser?.username || 'Streamer'}
+                    {currentUser?.username || 'User'}
                   </div>
                   <div style={styles.sidebarUserSub}>
                     <span style={styles.activeDot} />{' '}
@@ -6188,7 +5847,7 @@ export default function RymonConnect() {
               </div>
 
               {/* Reseller Subscription Countdown Pass */}
-              {currentUser && currentUser.role !== 'streamer' && (() => {
+              {currentUser && (() => {
                 const sub = getResellerSubscriptionStatus(currentUser)
                 if (!sub) return null
                 return (
@@ -6224,45 +5883,8 @@ export default function RymonConnect() {
 
             {/* Nav Categories */}
             <nav style={styles.navStack}>
-              {/* Telemetry Remote */}
-              {isStreamer && (
-                <>
-                  <div style={styles.navCategoryHeader}>MY LICENSE</div>
-                  <button
-                    className="sg-nav-item"
-                    onClick={() => handleSelectTab('license')}
-                    style={{
-                      ...styles.navItem,
-                      ...(activeTab === 'license' ? styles.navItemActive : {})
-                    }}
-                  >
-                    <span style={styles.navIcon}><IconKey /></span>
-                    <span>License Status</span>
-                    <span style={styles.cyanMiniBadge}>ACTIVE</span>
-                  </button>
-                </>
-              )}
-
-              {/* Streamer-Specific Utilities */}
-              {isStreamer && (
-                <>
-                  <div style={styles.navCategoryHeader}>STREAMER</div>
-                  <button
-                    className="sg-nav-item"
-                    onClick={() => {
-                      setMobileMenuOpen(false)
-                      window.dispatchEvent(new CustomEvent('replay_rymon_intro'))
-                    }}
-                    style={styles.navItem}
-                  >
-                    <span style={styles.navIcon}><IconPlay /></span>
-                    <span>Replay Intro</span>
-                  </button>
-                </>
-              )}
-
-              {/* Staff-Only Navigation Sections (Hidden from key-login Streamers) */}
-              {!isStreamer && (
+              {/* Staff Navigation Sections */}
+              {(
                 <>
                   <div style={styles.navCategoryHeader}>CORE</div>
                   <button
@@ -6418,8 +6040,7 @@ export default function RymonConnect() {
 
               {/* Bottom Drawer Actions */}
               <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid rgba(255, 255, 255, 0.08)' }}>
-                {!isStreamer && (
-                  <button
+                <button
                     type="button"
                     className="sg-ai-drawer-trigger"
                     onClick={() => {
@@ -6431,7 +6052,6 @@ export default function RymonConnect() {
                     <span>⚡</span>
                     <span>RYMON AI</span>
                   </button>
-                )}
                 <ThemePopupSwitcher variant="drawer" onOpenChange={setThemeDialogOpen} />
                 <button
                   type="button"
@@ -15843,7 +15463,7 @@ else:
         </div>
       )}
 
-      {isAuthenticated && !isStreamer && (aiAssistantLoaded || aiAssistantOpen) && (
+      {isAuthenticated && (aiAssistantLoaded || aiAssistantOpen) && (
         <Suspense fallback={null}>
           <RymonAiAssistant
             key={currentUser?.username || 'staff'}
@@ -15859,26 +15479,7 @@ else:
       {/* ── MOBILE BOTTOM FLOATING QUICK ACCESS BAR ─────────────────────────── */}
       {isAuthenticated && (
         <nav className="sg-mobile-bottom-bar" aria-label="Mobile Navigation">
-          {isStreamer ? (
-            <>
-              <button
-                type="button"
-                className={`sg-mobile-bottom-tab ${activeTab === 'license' ? 'active' : ''}`}
-                onClick={() => handleSelectTab('license')}
-              >
-                <IconKey />
-                <span>License</span>
-              </button>
-              <button
-                type="button"
-                className={`sg-mobile-bottom-tab ${mobileMenuOpen || ['referrals', 'users', 'add-balance', 'advance', 'apps', 'connect-api', 'delete', 'extend'].includes(activeTab) ? 'active' : ''}`}
-                onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              >
-                <IconMenu />
-                <span>Menu</span>
-              </button>
-            </>
-          ) : (
+          {(
             <>
               <button
                 type="button"
