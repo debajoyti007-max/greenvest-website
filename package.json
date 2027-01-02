@@ -14,15 +14,18 @@
     "start": "node scripts/telegram-bot-daemon.mjs",
     "bot": "node scripts/telegram-bot-daemon.mjs",
     "lint": "oxlint",
-    "test": "node --test tests/app.test.mjs",
+    "test": "node --test tests/app.test.mjs && npm --prefix services/gateway test",
+    "test:web": "node --test tests/app.test.mjs",
+    "test:gateway": "npm --prefix services/gateway test",
+    "check:gateway": "npm --prefix services/gateway run check",
+    "deploy:gateway": "npm --prefix services/gateway run deploy",
     "preview": "vite preview"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.109.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "react-router-dom": "^7.18.2",
-    "ws": "^8.22.0"
+    "react-router-dom": "^7.18.2"
   },
   "devDependencies": {
     "@types/node": "^24.13.3",

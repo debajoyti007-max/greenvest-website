@@ -1,0 +1,15 @@
+{
+  "name": "greenvest-connect-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "node --check worker.js",
+    "test": "node --test worker.test.mjs",
+    "deploy:dry-run": "wrangler deploy --dry-run",
+    "deploy": "wrangler deploy --keep-vars"
+  }
+}

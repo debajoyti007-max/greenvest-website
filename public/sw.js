@@ -76,18 +76,16 @@ self.addEventListener('fetch', (event) => {
   // 3. Ignore other non-origin requests
   if (url.origin !== self.location.origin) return
 
-  // 4. HTML Navigation: Always bypass HTTP disk cache (no-store) so new JS bundles load immediately
+  // 4. HTML Navigation: Always bypass HTTP & SW cache (matches no-store header in _headers)
   if (request.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html')) {
     event.respondWith(
-      fetch(request, { cache: 'no-store' })
-        .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            const copy = networkResponse.clone()
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy))
-          }
-          return networkResponse
-        })
-        .catch(() => caches.match('/index.html'))
+      fetch(request, { cache: 'no-store' }).catch(
+        () =>
+          new Response(
+            '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Offline — RYMON StreamGuard</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#05030b;color:#f8f6fc;font-family:system-ui,sans-serif;text-align:center;padding:24px}h1{font-size:20px;margin:0 0 8px}p{color:#94a3b8;font-size:14px;margin:0}</style></head><body><main><h1>You are offline</h1><p>Reconnect to the internet and refresh RYMON StreamGuard.</p></main></body></html>',
+            { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }
+          )
+      )
     )
     return
   }

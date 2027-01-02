@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: free
     region: oregon
-    buildCommand: npm install
+    buildCommand: npm ci
     startCommand: node scripts/telegram-bot-daemon.mjs
     envVars:
       - key: NODE_VERSION

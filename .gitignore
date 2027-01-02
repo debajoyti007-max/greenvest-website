@@ -37,6 +37,8 @@ scripts/deploy*
 skills-lock.json
 schema.json
 supabase/.temp/
+.wrangler/
+services/**/.wrangler/
 
 # Internal blueprints & docs (strict rule: NEVER commit or push any .md or secrets)
 *.md

@@ -1250,16 +1250,8 @@ export default function RymonConnect() {
 
     if (queryResetKey) {
       setKeyInput(queryResetKey)
-      setSelfResetBusy(true)
-      selfServiceResetKeyHwidBackend(queryResetKey, false, 'AutoResetLink')
-        .then((res) => {
-          setSelfResetBusy(false)
-          setSelfResetMsg(res.message)
-        })
-        .catch(() => {
-          setSelfResetBusy(false)
-          setSelfResetMsg('Failed to process automatic HWID reset.')
-        })
+      setAuthMode('keyreset')
+      setSelfResetMsg('License key loaded. Click Reset HWID below to confirm.')
     }
 
     const mountPolicyVer = getSecurityPolicyCommitVersion()
@@ -1272,11 +1264,11 @@ export default function RymonConnect() {
       .catch(() => {})
 
     // Restore saved session
-    const isResetRoute = typeof window !== 'undefined' && (
+    const isResetRoute = Boolean(queryResetKey) || (typeof window !== 'undefined' && (
       window.location.pathname.toLowerCase().includes('keyreset') ||
       window.location.pathname.toLowerCase().includes('key-reset') ||
       window.location.pathname.toLowerCase().replace(/\/$/, '') === '/reset'
-    )
+    ))
 
     const savedUserJson = isResetRoute ? null : localStorage.getItem('rymon_session_user')
     const savedKey = queryKey || localStorage.getItem('rymon_remote_key')
@@ -1306,13 +1298,7 @@ export default function RymonConnect() {
           setAuthError('🔒 Security update: please sign in again to activate a verified session.')
           return
         }
-        // Immediate Sovereign Role Enforcement for Root Founder & Owner:
-        if (u.username && (u.username.toLowerCase() === 'ryzen' || u.username.toLowerCase() === 'debajoyti')) {
-          u.role = 'owner'
-          try {
-            localStorage.setItem('rymon_session_user', JSON.stringify(u))
-          } catch {}
-        }
+        // Never promote role client-side prior to server verification via rpc_rymon_get_account.
         setCurrentUser(u)
         setWalletBalance(u.balance || 0)
         setIsAuthenticated(true)
@@ -1970,9 +1956,6 @@ export default function RymonConnect() {
     lastCommittedRegistryVersionRef.current = getRegisteredAppsCommitVersion()
     void logoutBackend()
     try {
-      localStorage.removeItem('rymon_session_user')
-      localStorage.removeItem('rymon_remote_key')
-      localStorage.removeItem('rymon_remote_expiry')
       sessionStorage.setItem('rymon_explicit_logout', 'true')
     } catch {}
 
@@ -3354,8 +3337,8 @@ export default function RymonConnect() {
   const handleResetUserPassword = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!pwdModalUser || pwdLoading) return
-    if (!pwdNewValue.trim() || pwdNewValue.trim().length < 4) {
-      alert('Password must be at least 4 characters.')
+    if (!pwdNewValue.trim() || pwdNewValue.trim().length < 8) {
+      alert('Password must be at least 8 characters.')
       return
     }
     setPwdLoading(true)
@@ -5774,13 +5757,14 @@ export default function RymonConnect() {
                     <div style={styles.formGroup}>
                       <label style={{ ...styles.formLabel, display: 'flex', justifyContent: 'space-between' }}>
                         <span>ACCOUNT PASSWORD</span>
-                        <span style={{ fontSize: '10.5px', color: '#64748b' }}>min 4 characters</span>
+                        <span style={{ fontSize: '10.5px', color: '#64748b' }}>min 8 characters</span>
                       </label>
                       <input
                         type="password"
                         value={regPassword}
                         onChange={(e) => setRegPassword(e.target.value)}
                         placeholder="Create strong account password"
+                        minLength={8}
                         style={styles.keyInput}
                         required
                         autoComplete="new-password"
@@ -13662,7 +13646,7 @@ curl -X POST "https://greenvest.shop/connect" \\
                       registeredApps.find(isCanonicalPrimaryAppRow) ||
                       null
                     const targetAppName = snippetAppRecord?.name || PRIMARY_APP_NAME
-                    const targetSecret = getAppSecret(targetAppName, registeredApps)
+                    const targetSecret = getAppSecret(targetAppName, registeredApps) || 'YOUR_APP_SECRET'
                     const targetAppVersion = resolveEffectiveAppVersionPolicy(snippetAppRecord, committedSecurityPolicy).version
                     const snippetMap: Record<'curl' | 'java' | 'cpp' | 'csharp' | 'python', string> = {
                       curl: `# Full KeyAuth Login

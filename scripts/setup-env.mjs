@@ -57,8 +57,10 @@ VITE_STORE_NAME=${config.VITE_STORE_NAME || 'GreenVest Sovereign'}
 }
 
 export async function testSupabaseConnection(url, anonKey, timeoutMs = 4000) {
-  if (!url || !anonKey || !url.startsWith('http')) {
-    return { ok: false, reason: 'Invalid or missing Supabase URL / Key' }
+  const isHttps = url?.startsWith('https://')
+  const isLocalHttp = url?.startsWith('http://localhost') || url?.startsWith('http://127.0.0.1')
+  if (!url || !anonKey || (!isHttps && !isLocalHttp)) {
+    return { ok: false, reason: 'Invalid or insecure Supabase URL / Key (HTTPS required)' }
   }
 
   const endpoint = `${url.replace(/\/$/, '')}/rest/v1/`
@@ -138,7 +140,15 @@ export async function ensureEnvironment(options = { verbose: true, checkOnly: fa
 
   if (!fs.existsSync(ENV_EXAMPLE_FILE)) {
     try {
-      fs.writeFileSync(ENV_EXAMPLE_FILE, formatEnvContent(DEFAULT_CONFIG), 'utf8')
+      fs.writeFileSync(
+        ENV_EXAMPLE_FILE,
+        formatEnvContent({
+          VITE_SUPABASE_URL: 'https://YOUR_PROJECT.supabase.co',
+          VITE_SUPABASE_ANON_KEY: 'YOUR_ANON_PUBLIC_KEY',
+          VITE_STORE_NAME: DEFAULT_CONFIG.VITE_STORE_NAME
+        }),
+        'utf8'
+      )
     } catch {}
   }
 

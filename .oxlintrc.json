@@ -5,7 +5,9 @@
     "dist/**",
     "docs/**",
     "assets/**",
-    "node_modules/**"
+    "node_modules/**",
+    "services/**/.wrangler/**",
+    "services/**/node_modules/**"
   ],
   "rules": {
     "react/rules-of-hooks": "error",

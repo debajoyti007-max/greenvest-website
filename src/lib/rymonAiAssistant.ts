@@ -1149,11 +1149,11 @@ export async function requestRymonAiAssistant(params: {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'X-Session-Token': token,
       },
       body: JSON.stringify({
         mode: 'ai',
         username: params.context.actorUsername,
-        session_token: token,
         prompt: cleanPrompt.slice(0, 1000),
         history: (params.history || []).slice(-6).map((h) => ({
           role: h.role,

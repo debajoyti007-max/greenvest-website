@@ -10,13 +10,40 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 const envPath = path.resolve(__dirname, '../.env')
 
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+function timingSafeSecretEqual(provided, expected) {
+  const a = String(provided || '')
+  const b = String(expected || '')
+  if (!a || !b) return false
+  const ha = crypto.createHash('sha256').update(a, 'utf8').digest()
+  const hb = crypto.createHash('sha256').update(b, 'utf8').digest()
+  return crypto.timingSafeEqual(ha, hb)
+}
+
 function resolveSecret(key, fallback = '') {
   if (process.env[key]) return process.env[key].trim()
   if (fs.existsSync(envPath)) {
     try {
       const content = fs.readFileSync(envPath, 'utf8')
-      const match = content.match(new RegExp(`^${key}\\s*=\\s*(.+)`, 'm'))
-      if (match) return match[1].trim()
+      for (const rawLine of content.split(/\r?\n/)) {
+        const line = rawLine.trim()
+        if (!line || line.startsWith('#')) continue
+        const eqIdx = line.indexOf('=')
+        if (eqIdx <= 0) continue
+        const k = line.slice(0, eqIdx).trim()
+        if (k !== key) continue
+        let v = line.slice(eqIdx + 1).trim()
+        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+          v = v.slice(1, -1)
+        }
+        return v
+      }
     } catch {}
   }
   return fallback
@@ -25,15 +52,21 @@ function resolveSecret(key, fallback = '') {
 const BOT_TOKEN = resolveSecret('TELEGRAM_BOT_TOKEN') || resolveSecret('BOT_TOKEN')
 // Controlled mode: default to false to save Render free tier usage
 const ENABLE_TELEGRAM_BOT = (resolveSecret('ENABLE_TELEGRAM_BOT', 'false').toLowerCase() === 'true')
+const OWNER_CHAT_ID = resolveSecret('OWNER_CHAT_ID')
+const SUPABASE_URL = resolveSecret('VITE_SUPABASE_URL')
+const SUPABASE_SERVICE_KEY = resolveSecret('SUPABASE_SERVICE_ROLE_KEY') || resolveSecret('SUPABASE_SECRET_KEY')
+const RELAY_SECRET = resolveSecret('RYMON_RELAY_SECRET')
 
 if (!BOT_TOKEN && ENABLE_TELEGRAM_BOT) {
   console.error('❌ [CRITICAL] Neither TELEGRAM_BOT_TOKEN nor BOT_TOKEN found in environment!')
 }
-const OWNER_CHAT_ID = resolveSecret('OWNER_CHAT_ID', '5831800759') // @montage007pc (Montage)
-const SUPABASE_URL = resolveSecret('VITE_SUPABASE_URL', 'https://zvjqpigduyvczidzafus.supabase.co')
-const SUPABASE_SERVICE_KEY = resolveSecret('SUPABASE_SERVICE_ROLE_KEY') || resolveSecret('SUPABASE_SECRET_KEY')
-const RELAY_SECRET = resolveSecret('RYMON_RELAY_SECRET')
-
+if (!OWNER_CHAT_ID && ENABLE_TELEGRAM_BOT) {
+  console.error('❌ [CRITICAL] OWNER_CHAT_ID is required when ENABLE_TELEGRAM_BOT=true.')
+}
+if (!SUPABASE_URL) {
+  console.error('❌ [CRITICAL] VITE_SUPABASE_URL is required. Refusing to boot without explicit project URL.')
+  process.exit(1)
+}
 if (!SUPABASE_SERVICE_KEY) {
   console.error('❌ [CRITICAL] SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY) is required. Refusing to boot with anon key.')
   process.exit(1)
@@ -43,23 +76,63 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {
   auth: { persistSession: false }
 })
 
+const IS_PROD = (process.env.NODE_ENV || '').toLowerCase() === 'production'
 const ALLOWED_ORIGINS = new Set(
   [
     'https://greenvest.shop',
     'https://www.greenvest.shop',
-    'http://localhost:3000',
-    'http://localhost:5173',
+    ...(IS_PROD ? [] : ['http://localhost:3000', 'http://localhost:5173']),
     ...(resolveSecret('ALLOWED_ORIGIN') ? resolveSecret('ALLOWED_ORIGIN').split(',').map((s) => s.trim()) : [])
   ].filter(Boolean)
 )
+
+const dispatchRateBuckets = new Map()
+const DISPATCH_RATE_WINDOW_MS = 60_000
+const DISPATCH_RATE_MAX_REQ = 20
+
+function isDispatchRateLimited(ip) {
+  const now = Date.now()
+  const key = String(ip || 'unknown')
+  const existing = dispatchRateBuckets.get(key)
+  if (existing && now - existing.windowStart <= DISPATCH_RATE_WINDOW_MS) {
+    existing.count += 1
+    return existing.count > DISPATCH_RATE_MAX_REQ
+  }
+  if (dispatchRateBuckets.size > 500) {
+    for (const [k, entry] of dispatchRateBuckets.entries()) {
+      if (now - entry.windowStart > DISPATCH_RATE_WINDOW_MS) dispatchRateBuckets.delete(k)
+    }
+    if (dispatchRateBuckets.size > 500) return true
+  }
+  dispatchRateBuckets.set(key, { windowStart: now, count: 1 })
+  return false
+}
+
+function isValidReplyMarkup(markup) {
+  if (markup === undefined || markup === null) return true
+  if (typeof markup !== 'object' || Array.isArray(markup)) return false
+  if (markup.inline_keyboard === undefined) return false
+  if (!Array.isArray(markup.inline_keyboard) || markup.inline_keyboard.length > 10) return false
+  for (const row of markup.inline_keyboard) {
+    if (!Array.isArray(row) || row.length > 6) return false
+    for (const btn of row) {
+      if (!btn || typeof btn !== 'object' || typeof btn.text !== 'string' || !btn.text.trim()) return false
+      if (btn.url !== undefined && (typeof btn.url !== 'string' || !/^https:\/\//i.test(btn.url))) return false
+    }
+  }
+  return true
+}
 
 function buildCorsHeaders(req) {
   const origin = req?.headers?.origin
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, apikey, X-License-Key, X-Session-Token, X-Rymon-Secret',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Session-Token, X-Rymon-Secret',
     'Content-Type': 'application/json',
-    'X-Content-Type-Options': 'nosniff'
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer'
   }
   if (origin && ALLOWED_ORIGINS.has(origin)) {
     headers['Access-Control-Allow-Origin'] = origin
@@ -101,27 +174,44 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   })
 }
 
-async function verifyDaemonSessionOrSecret(req, payload = {}) {
+async function verifyDaemonSessionOrSecret(req) {
   const secretHeader = String(req.headers['x-rymon-secret'] || '').trim()
   const authHeader = String(req.headers['authorization'] || '').trim()
   const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : ''
 
-  if (RELAY_SECRET && ((secretHeader && secretHeader === RELAY_SECRET) || (bearer && bearer === RELAY_SECRET))) {
+  if (
+    RELAY_SECRET &&
+    ((secretHeader && timingSafeSecretEqual(secretHeader, RELAY_SECRET)) ||
+      (bearer && timingSafeSecretEqual(bearer, RELAY_SECRET)))
+  ) {
     return { ok: true, mode: 'secret', role: 'owner' }
   }
 
-  const sessionToken = String(req.headers['x-session-token'] || payload?.session_token || bearer || '').trim()
+  const sessionToken = String(req.headers['x-session-token'] || bearer || '').trim()
   if (!sessionToken || sessionToken.length < 16) {
     return { ok: false }
   }
 
   try {
-    const { data: sess } = await supabase
+    const tokenHash = crypto.createHash('sha256').update(sessionToken, 'utf8').digest('hex')
+    let { data: sess } = await supabase
       .from('rymon_sessions')
       .select('account_id, expires_at')
-      .eq('session_token', sessionToken)
+      .eq('session_token', tokenHash)
       .gt('expires_at', new Date().toISOString())
       .maybeSingle()
+
+    if (!sess?.account_id) {
+      // Legacy pre-migration fallback until token_is_hashed backfill is applied
+      const legacy = await supabase
+        .from('rymon_sessions')
+        .select('account_id, expires_at, token_is_hashed')
+        .eq('session_token', sessionToken)
+        .eq('token_is_hashed', false)
+        .gt('expires_at', new Date().toISOString())
+        .maybeSingle()
+      sess = legacy.data
+    }
 
     if (!sess?.account_id) return { ok: false }
 
@@ -145,9 +235,15 @@ async function verifyDaemonSessionOrSecret(req, payload = {}) {
 // Lightweight HTTP server for Render Cloud Web Service, Health Checks & Telegram Dispatch
 const PORT = parseInt(process.env.PORT, 10) || 10000
 const healthServer = http.createServer(async (req, res) => {
-  const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`)
-  const pathname = urlObj.pathname
   const corsHeaders = buildCorsHeaders(req)
+  let pathname = '/'
+  try {
+    const urlObj = new URL(req.url || '/', 'http://127.0.0.1')
+    pathname = urlObj.pathname
+  } catch {
+    res.writeHead(400, corsHeaders)
+    return res.end(JSON.stringify({ ok: false, error: 'Malformed request URL' }))
+  }
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204, corsHeaders)
@@ -166,14 +262,29 @@ const healthServer = http.createServer(async (req, res) => {
     )
   }
 
-  // Authenticated Telegram Owner Notification Relay (Locked to OWNER_CHAT_ID only)
+  // Authenticated Telegram Owner Notification Relay (Locked strictly to Owner / Relay Secret)
   if (req.method === 'POST' && pathname === '/api/telegram/dispatch') {
+    const xff = String(req.headers['x-forwarded-for'] || '')
+    const xffParts = xff.split(',').map((s) => s.trim()).filter(Boolean)
+    const clientIp = xffParts.length > 0 ? xffParts[xffParts.length - 1] : (req.socket?.remoteAddress || 'unknown')
+    if (isDispatchRateLimited(`pre:${clientIp}`)) {
+      res.writeHead(429, { ...corsHeaders, 'Retry-After': '60' })
+      return res.end(JSON.stringify({ ok: false, error: 'Too many requests' }))
+    }
+    if (!BOT_TOKEN || !OWNER_CHAT_ID) {
+      res.writeHead(503, corsHeaders)
+      return res.end(JSON.stringify({ ok: false, error: 'Telegram relay not configured' }))
+    }
     try {
       const payload = await readJsonBody(req)
-      const authRes = await verifyDaemonSessionOrSecret(req, payload)
-      if (!authRes.ok) {
-        res.writeHead(401, corsHeaders)
-        return res.end(JSON.stringify({ ok: false, error: 'Unauthorized: Session required' }))
+      const authRes = await verifyDaemonSessionOrSecret(req)
+      if (!authRes.ok || (authRes.mode !== 'secret' && authRes.role !== 'owner')) {
+        res.writeHead(403, corsHeaders)
+        return res.end(JSON.stringify({ ok: false, error: 'Forbidden: Owner authorization required' }))
+      }
+      if (isDispatchRateLimited(`auth:${authRes.account?.username || authRes.mode}`)) {
+        res.writeHead(429, { ...corsHeaders, 'Retry-After': '60' })
+        return res.end(JSON.stringify({ ok: false, error: 'Too many requests' }))
       }
 
       const messageText = String(payload.text || '').slice(0, 4096)
@@ -182,6 +293,10 @@ const healthServer = http.createServer(async (req, res) => {
       if (!messageText) {
         res.writeHead(400, corsHeaders)
         return res.end(JSON.stringify({ ok: false, error: 'Missing text parameter' }))
+      }
+      if (!isValidReplyMarkup(replyMarkup)) {
+        res.writeHead(400, corsHeaders)
+        return res.end(JSON.stringify({ ok: false, error: 'Invalid reply_markup schema' }))
       }
 
       const tgResp = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
@@ -717,8 +832,8 @@ async function processUpdate(upd) {
 
   const chatId = String(msg.chat.id)
   const senderFrom = cbq ? cbq.from : msg.from
-  const senderName = senderFrom?.first_name || msg.chat.title || 'Customer'
-  const senderUser = senderFrom?.username ? `@${senderFrom.username}` : senderName
+  const senderName = escapeHtml(senderFrom?.first_name || msg.chat.title || 'Customer')
+  const senderUser = escapeHtml(senderFrom?.username ? `@${senderFrom.username}` : (senderFrom?.first_name || msg.chat.title || 'Customer'))
   const isOwnerChat = chatId === OWNER_CHAT_ID
 
   const linkedReseller = await resolveTelegramReseller(chatId)
@@ -1874,7 +1989,7 @@ async function processUpdate(upd) {
 
   // Direct license key paste (e.g. RYMON-FF-XXXX-XXXX) -> Self-Service HWID Reset!
   if (/^[A-Za-z0-9]{2,12}-[A-Za-z0-9-]+$/.test(text)) {
-    const reply = await handleKeyHwidReset(text, isOwnerChat, senderUser, chatId, linkedReseller)
+    const reply = await handleKeyHwidReset(text, isOwnerChat, senderUser, chatId, isResellerActive ? linkedReseller : null)
     await sendTelegramReply(chatId, reply)
     return
   }

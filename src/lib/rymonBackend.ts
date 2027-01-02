@@ -90,6 +90,7 @@ export interface RymonAccount {
   username: string
   email: string
   role: 'owner' | 'admin' | 'reseller' | 'streamer' | 'user'
+  is_root_owner?: boolean
   balance: number
   uplink: string
   referral_code?: string
@@ -278,13 +279,58 @@ async function callSupabaseRpc(fn: string, args?: Record<string, unknown>) {
   return res
 }
 
+const SENSITIVE_RYMON_STORAGE_KEYS = [
+  'rymon_session_user',
+  'rymon_remote_key',
+  'rymon_remote_expiry',
+  'rymon_registered_apps_cache',
+  'rymon_registered_apps_public_meta_cache',
+  'rymon_global_key_prices',
+  'rymon_global_key_prices_v1',
+  'rymon_app_key_prices',
+  'rymon_app_key_prices_v1',
+  'rymon_user_custom_prices',
+  'rymon_user_custom_prices_v1',
+  'rymon_sovereign_accounts',
+  'rymon_sovereign_licenses',
+  'rymon_sovereign_activities',
+  'rymon_sovereign_referrals',
+  'rymon_selected_gen_game',
+  'rymon_connect_selected_app',
+  'rymon_paused_key_timestamps',
+  'rymon_referral_sub_days',
+]
+
+export function clearSensitiveRymonStorage(): void {
+  try {
+    for (const k of SENSITIVE_RYMON_STORAGE_KEYS) {
+      localStorage.removeItem(k)
+    }
+    const keysToDelete: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && (k.startsWith('rymon_pw_') || k.startsWith('rymon_registered_apps_cache'))) {
+        keysToDelete.push(k)
+      }
+    }
+    for (const k of keysToDelete) {
+      localStorage.removeItem(k)
+    }
+  } catch (err) {
+    console.warn('Failed to clear local RYMON storage on logout:', err)
+  }
+}
+
 export async function logoutBackend(): Promise<void> {
   const token = getStoredSessionToken()
   invalidateBackendCache()
+  clearSensitiveRymonStorage()
   if (!supabase || !token) return
   try {
     await callSupabaseRpc('rpc_rymon_logout', { p_session_token: token })
-  } catch {}
+  } catch (err) {
+    console.warn('Server logout revocation failed:', err)
+  }
 }
 
 function getCurrentSessionIdentity(): { token: string; scopeId: string; localUser: string } {
@@ -627,36 +673,14 @@ export async function loginWithCredentials(
           return { success: false, error: data.error }
         }
       }
-    } catch {
-      // Continue to resilient fallback
+    } catch (err) {
+      console.warn('Supabase login RPC failed:', err)
+      return { success: false, error: 'Authentication service temporarily unavailable. Please try again.' }
     }
   }
 
-  // B. Sovereign Local Fallback Verification (Zero Crash Architecture)
-  const localAccounts = getStoredAccounts()
-  const matched = localAccounts.find(
-    (a) => a.username.toLowerCase() === cleanUser.toLowerCase()
-  )
-
-  if (matched) {
-    if (matched.status === 'BANNED') {
-      return { success: false, error: 'Account suspended/banned by Administrator.' }
-    }
-    if (matched.role !== 'owner' && matched.expires_at && new Date(matched.expires_at).getTime() < Date.now()) {
-      return {
-        success: false,
-        error: `Your ${matched.role.toUpperCase()} subscription expired on ${new Date(matched.expires_at).toLocaleDateString()}. Contact your Admin/Owner to renew (30 Days / 60 Days).`
-      }
-    }
-    const storedPass = localStorage.getItem(`rymon_pw_${matched.username}`)
-    if (storedPass && cleanPass === storedPass) {
-      const localSessionId = `loc_${Date.now().toString(36)}_${generateCryptoCodeSegment(8).toLowerCase()}`
-      return { success: true, user: { ...matched, local_session_id: localSessionId } }
-    }
-    return { success: false, error: 'Invalid password or offline server connection unavailable.' }
-  }
-
-  return { success: false, error: 'Account not found. Check username or contact Administrator.' }
+  // Fail closed when cloud auth is unavailable or configured; never compare plaintext localStorage passwords.
+  return { success: false, error: 'Authentication service unavailable. Please check your connection and try again.' }
 }
 
 // ============================================================================
@@ -1015,8 +1039,8 @@ export async function verifyLicenseKey(
     const localApps = getLocalRegisteredApps()
     const matchedAppRow = findRegisteredAppEntry(localApps, effectiveApp)
     const expectedSec = getAppSecret(effectiveApp, localApps)
-    if (effectiveSecret !== expectedSec) {
-      return { valid: false, error: `Invalid App Secret for "${effectiveApp}".` }
+    if (!expectedSec || effectiveSecret !== expectedSec) {
+      return { valid: false, error: 'Invalid application credentials.' }
     }
     const licGame = (matched.game || PRIMARY_APP_NAME).trim()
     if (!['UNIVERSAL', 'ALL', 'ANY', 'GLOBAL'].includes(licGame.toUpperCase()) && licGame.toLowerCase() !== effectiveApp.toLowerCase()) {
@@ -1571,27 +1595,6 @@ export async function saveGlobalPriceMapWithSync(
   return { success: true, prices: clean }
 }
 
-export function saveGlobalPriceMap(prices: Record<string, number>): Record<string, number> {
-  if (!isCurrentSessionRootOwner()) {
-    return getGlobalPriceMap()
-  }
-  invalidatePricingCache()
-  const clean: Record<string, number> = { ...DEFAULT_KEY_PRICES }
-  for (const k of Object.keys(DEFAULT_KEY_PRICES)) {
-    const val = Number(prices[k])
-    if (!Number.isNaN(val) && val >= 0) {
-      clean[k] = Math.round(val)
-    }
-  }
-  try {
-    localStorage.setItem(GLOBAL_PRICE_STORAGE_KEY, JSON.stringify(clean))
-  } catch {}
-  if (supabase) {
-    void setSystemConfigRemote('global_key_prices', clean)
-  }
-  return clean
-}
-
 export function getAllAppPriceMaps(): Record<string, Record<string, number>> {
   try {
     const raw = localStorage.getItem(APP_PRICE_STORAGE_KEY)
@@ -1750,86 +1753,6 @@ export async function clearAppPriceMapWithSync(
   })
 }
 
-export function saveAppPriceMap(
-  appName: string,
-  prices: Record<string, number>
-): Record<string, number> {
-  if (!isCurrentSessionRootOwner()) {
-    return getAppPriceMap(appName) || getGlobalPriceMap()
-  }
-  invalidatePricingCache()
-  const cleanKey = isCanonicalPrimaryApp(appName) ? PRIMARY_APP_NAME : appName.trim().toLowerCase()
-  const all = getAllAppPriceMaps()
-  const existingKey = Object.keys(all).find((k) => k.trim().toLowerCase() === cleanKey) || cleanKey
-  const base = getGlobalPriceMap()
-  const cleanMap: Record<string, number> = {}
-  for (const k of Object.keys(DEFAULT_KEY_PRICES)) {
-    const val = Number(prices[k])
-    cleanMap[k] = !Number.isNaN(val) && val >= 0 ? Math.round(val) : base[k]
-  }
-  all[existingKey] = cleanMap
-  try {
-    localStorage.setItem(APP_PRICE_STORAGE_KEY, JSON.stringify(all))
-  } catch {}
-  const sb = supabase
-  if (sb) {
-    sb
-      .from('rymon_system_config')
-      .select('value')
-      .eq('key', 'app_key_prices')
-      .maybeSingle()
-      .then(({ data }) => {
-        const freshFromDb = (data?.value && typeof data.value === 'object'
-          ? data.value
-          : all) as Record<string, Record<string, number>>
-        const merged = { ...freshFromDb, [existingKey]: cleanMap }
-        try {
-          localStorage.setItem(APP_PRICE_STORAGE_KEY, JSON.stringify(merged))
-        } catch {}
-        void setSystemConfigRemote('app_key_prices', merged)
-      }, () => {
-        void setSystemConfigRemote('app_key_prices', all)
-      })
-  }
-  return cleanMap
-}
-
-export function clearAppPriceMap(appName: string): void {
-  if (!isCurrentSessionRootOwner()) return
-  invalidatePricingCache()
-  if (!appName) return
-  const cleanKey = isCanonicalPrimaryApp(appName) ? PRIMARY_APP_NAME : appName.trim().toLowerCase()
-  const all = getAllAppPriceMaps()
-  const existingKey = Object.keys(all).find((k) => k.trim().toLowerCase() === cleanKey)
-  if (existingKey) {
-    delete all[existingKey]
-    try {
-      localStorage.setItem(APP_PRICE_STORAGE_KEY, JSON.stringify(all))
-    } catch {}
-  }
-  const sb = supabase
-  if (sb) {
-    sb
-      .from('rymon_system_config')
-      .select('value')
-      .eq('key', 'app_key_prices')
-      .maybeSingle()
-      .then(({ data }) => {
-        const freshFromDb = {
-          ...((data?.value && typeof data.value === 'object' ? data.value : all) as Record<string, Record<string, number>>)
-        }
-        const matchKey = Object.keys(freshFromDb).find((k) => k.trim().toLowerCase() === cleanKey)
-        if (matchKey) delete freshFromDb[matchKey]
-        try {
-          localStorage.setItem(APP_PRICE_STORAGE_KEY, JSON.stringify(freshFromDb))
-        } catch {}
-        void setSystemConfigRemote('app_key_prices', freshFromDb)
-      }, () => {
-        void setSystemConfigRemote('app_key_prices', all)
-      })
-  }
-}
-
 export function getAllUserCustomPriceMaps(): Record<string, Record<string, number>> {
   try {
     const raw = localStorage.getItem(USER_CUSTOM_PRICE_STORAGE_KEY)
@@ -1851,6 +1774,10 @@ export function saveUserCustomPriceMap(
   username: string,
   prices: Record<string, number>
 ): Record<string, number> {
+  if (!isCurrentSessionRootOwner()) {
+    console.warn('Denied saveUserCustomPriceMap: Root Owner access required.')
+    return getUserCustomPriceMap(username) || getGlobalPriceMap()
+  }
   invalidatePricingCache()
   const cleanUser = username.trim()
   const all = getAllUserCustomPriceMaps()
@@ -1880,15 +1807,24 @@ export function saveUserCustomPriceMap(
         try {
           localStorage.setItem(USER_CUSTOM_PRICE_STORAGE_KEY, JSON.stringify(merged))
         } catch {}
-        void setSystemConfigRemote('user_custom_prices', merged)
-      }, () => {
-        void setSystemConfigRemote('user_custom_prices', all)
+        void setSystemConfigRemote('user_custom_prices', merged).then((res) => {
+          if (!res.success) console.warn('Failed to persist user_custom_prices:', res.error)
+        })
+      }, (err) => {
+        console.warn('Failed reading user_custom_prices before merge:', err)
+        void setSystemConfigRemote('user_custom_prices', all).then((res) => {
+          if (!res.success) console.warn('Failed to persist user_custom_prices fallback:', res.error)
+        })
       })
   }
   return cleanMap
 }
 
 export function clearUserCustomPriceMap(username: string): void {
+  if (!isCurrentSessionRootOwner()) {
+    console.warn('Denied clearUserCustomPriceMap: Root Owner access required.')
+    return
+  }
   invalidatePricingCache()
   if (!username) return
   const all = getAllUserCustomPriceMaps()
@@ -1915,9 +1851,14 @@ export function clearUserCustomPriceMap(username: string): void {
           try {
             localStorage.setItem(USER_CUSTOM_PRICE_STORAGE_KEY, JSON.stringify(freshFromDb))
           } catch {}
-          void setSystemConfigRemote('user_custom_prices', freshFromDb)
-        }, () => {
-          void setSystemConfigRemote('user_custom_prices', all)
+          void setSystemConfigRemote('user_custom_prices', freshFromDb).then((res) => {
+            if (!res.success) console.warn('Failed to clear user_custom_prices:', res.error)
+          })
+        }, (err) => {
+          console.warn('Failed reading user_custom_prices before clear:', err)
+          void setSystemConfigRemote('user_custom_prices', all).then((res) => {
+            if (!res.success) console.warn('Failed to clear user_custom_prices fallback:', res.error)
+          })
         })
     }
   }
@@ -3128,14 +3069,6 @@ export async function deleteLicenseWithResult(
   return { success: true }
 }
 
-export async function deleteLicenseBackend(
-  licenseKey: string,
-  actorUsername: string = 'debajoyti'
-): Promise<boolean> {
-  const res = await deleteLicenseWithResult(licenseKey, actorUsername)
-  return res.success
-}
-
 export async function deleteAccountBackend(
   targetUsername: string,
   actor: RymonAccount,
@@ -3317,15 +3250,6 @@ export async function bulkDeleteKeysWithResult(
   const count = licenses.length - remaining.length
   saveStoredLicenses(remaining)
   return { success: true, count }
-}
-
-export async function bulkDeleteKeysBackend(
-  creatorUsername: string,
-  keyType: 'expired' | 'unused' | 'all',
-  actorUsername: string = 'debajoyti'
-): Promise<number> {
-  const res = await bulkDeleteKeysWithResult(creatorUsername, keyType, actorUsername)
-  return res.success ? res.count : 0
 }
 
 export async function bulkBanKeysWithResult(
@@ -5196,14 +5120,17 @@ export async function deleteReferralCode(
 // ============================================================================
 // SOVEREIGN CONNECT API SPECIFICATION (FOR ANDROID APK & STRANGER DAEMON)
 // ============================================================================
+const _envSupabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim().replace(/\/$/, '') || ''
+const _envSupabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || ''
+
 export const SOVEREIGN_CONNECT_CONFIG = {
-  endpoint_url: 'https://zvjqpigduyvczidzafus.supabase.co/rest/v1/rpc/rpc_rymon_verify_license',
+  endpoint_url: _envSupabaseUrl ? `${_envSupabaseUrl}/rest/v1/rpc/rpc_rymon_verify_license` : '',
   dashboard_url: 'https://greenvest.shop/',
-  anon_key: 'sb_publishable_sLfTUi9HAd2Nu9OAIYWGwQ_FjGYcoVR',
+  anon_key: _envSupabaseAnonKey,
   method: 'POST',
   headers: {
-    'apikey': 'sb_publishable_sLfTUi9HAd2Nu9OAIYWGwQ_FjGYcoVR',
-    'Authorization': 'Bearer sb_publishable_sLfTUi9HAd2Nu9OAIYWGwQ_FjGYcoVR',
+    'apikey': _envSupabaseAnonKey,
+    'Authorization': _envSupabaseAnonKey ? `Bearer ${_envSupabaseAnonKey}` : '',
     'Content-Type': 'application/json'
   },
   sample_request: {
@@ -5236,31 +5163,12 @@ export interface RegisteredApp {
   created_at: string
 }
 
-/** Computes a deterministic per-application secret matching SQL fn_rymon_compute_app_secret. */
-export function computeAppSecret(appName: string): string {
-  const clean = String(appName || '').trim()
-  if (!clean) return ''
-  let hash1 = 0x811c9dc5
-  let hash2 = 0x55555555
-  for (let i = 0; i < clean.length; i++) {
-    const ch = clean.charCodeAt(i)
-    hash1 = Math.imul((hash1 ^ ch) | 0, 0x01000193) >>> 0
-    hash2 = (Math.imul(hash2 | 0, 33) + ch) >>> 0
-  }
-  const part1 = hash1.toString(16).padStart(8, '0')
-  const part2 = hash2.toString(16).padStart(8, '0')
-  return (part1 + part2 + '1e584eab26bac5030d2a5fbfec013059afac1d348431d892632d8961').substring(0, 48)
-}
-
-/** Resolves the configured secret for an application from registered_apps or falls back deterministically. */
+/** Resolves the configured secret for an application from registered_apps (never derives secrets client-side). */
 export function getAppSecret(appName: string, apps?: RegisteredApp[]): string {
   const clean = String(appName || '').trim()
   if (!clean) return ''
   const matched = findRegisteredAppEntry(apps, clean)
-  if (matched?.secret && matched.secret.trim()) {
-    return matched.secret.trim()
-  }
-  return computeAppSecret(clean)
+  return matched?.secret ? matched.secret.trim() : ''
 }
 
 const DEFAULT_REGISTERED_APPS: RegisteredApp[] = [

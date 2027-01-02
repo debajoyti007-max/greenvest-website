@@ -5,9 +5,9 @@ cd /d "%~dp0"
 echo ===================================================
 echo   RYMON OFFICIAL TELEGRAM BOT 24/7 DAEMON
 echo   Bot: @Rymon007bot
-echo   Owner: @montage007pc (5831000769)
 echo ===================================================
 echo.
+:start
 echo Starting 24/7 background listener...
 node scripts/telegram-bot-daemon.mjs
 if %errorlevel% neq 0 (

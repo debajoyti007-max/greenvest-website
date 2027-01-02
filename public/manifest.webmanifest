@@ -1,13 +1,13 @@
 {
-  "name": "RYMON GHOST CONNECT — Streamer Telemetry Remote",
-  "short_name": "Ghost Connect",
-  "description": "Hardware Telemetry Remote & KeyAuth License Dashboard for Rymon Corporation",
+  "name": "RYMON StreamGuard — KeyAuth & License Console",
+  "short_name": "RYMON StreamGuard",
+  "description": "Multi-application KeyAuth licensing platform, role-scoped operations console, and HWID reset portal for Rymon Corporation.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#07090e",
-  "theme_color": "#07090e",
+  "background_color": "#05030b",
+  "theme_color": "#05030b",
   "icons": [
     {
       "src": "/rymon_logo.jpg",

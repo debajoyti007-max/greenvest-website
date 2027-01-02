@@ -6,11 +6,17 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const envPath = path.resolve(__dirname, '../.env')
 
 function getApiKey() {
-  if (process.env.RENDER_API_KEY) return process.env.RENDER_API_KEY
+  if (process.env.RENDER_API_KEY) return process.env.RENDER_API_KEY.trim()
   if (fs.existsSync(envPath)) {
     const raw = fs.readFileSync(envPath, 'utf8')
-    const match = raw.match(/RENDER_API_KEY\s*=\s*(.+)/)
-    if (match) return match[1].trim()
+    const match = raw.match(/^RENDER_API_KEY\s*=\s*(.+)$/m)
+    if (match) {
+      let val = match[1].trim()
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1)
+      }
+      return val
+    }
   }
   throw new Error('RENDER_API_KEY not found in environment or .env')
 }
@@ -81,7 +87,11 @@ async function main() {
     }
 
     try {
-      const ping = await fetch(botService.serviceDetails?.url)
+      const svcUrl = String(botService.serviceDetails?.url || '').trim()
+      if (!/^https:\/\//i.test(svcUrl)) {
+        throw new Error('Refusing health check over non-HTTPS URL')
+      }
+      const ping = await fetch(svcUrl)
       const data = await ping.json()
       console.log(`💓 Health Response:`, data)
     } catch (e) {

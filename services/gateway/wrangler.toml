@@ -1,0 +1,34 @@
+name = "greenvest-connect-gateway"
+main = "worker.js"
+compatibility_date = "2026-11-29"
+account_id = "e498a91f8dbd37a3bace3d800e8853aa"
+workers_dev = false
+
+# Active Production Routes on greenvest.shop zone (dashboard-managed).
+# Note: Pass `--keep-vars` when deploying to preserve dashboard-set environment variables,
+# and reconcile any dashboard-managed routes into `routes = [...]` before deploying:
+# routes = [
+#   { pattern = "greenvest.shop/connect*", zone_name = "greenvest.shop" },
+#   { pattern = "greenvest.shop/api/connect*", zone_name = "greenvest.shop" },
+#   { pattern = "www.greenvest.shop/connect*", zone_name = "greenvest.shop" },
+#   { pattern = "www.greenvest.shop/api/connect*", zone_name = "greenvest.shop" }
+# ]
+
+[placement]
+mode = "smart"
+
+[ai]
+binding = "AI"
+
+[observability]
+enabled = true
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.05
